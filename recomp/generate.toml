@@ -1,2 +1,12 @@
 schema = 1
 identity_file = "rom_identity.txt"
+# Dec 13 (Phase 1 step 2): first native build, same recipe as Mystic Quest's working one.
+# Every symbols.toml/cfg func seeds analysis, plus the call targets the interpreter saw in
+# cov1 (39 min: Waterway -> Damcyan -> hovercraft, battles, spells, menus).
+cfg_roots = true
+no_host_root_scan = true
+# Compiled code takes IRQs at exact instruction boundaries (FFMQ needed this for its
+# beam-timed raster IRQs; safe default here until measured otherwise).
+instruction_blocks = true
+region_paced = true
+profiles = ["profiles/cov1.json", "profiles/cov1.jsonl"]

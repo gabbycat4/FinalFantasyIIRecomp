@@ -26,3 +26,12 @@ Step 4 RESULT (run2.log, 29 min, Baron -> Mist Cave -> Kaipo -> Underground Wate
        522 s, works). fps 60.063, main-thread cpu 870 s / 1748 s (all interpreted). No BRK.
        save.srm written at exit (slot 1 has data, slots 3-4 empty); no audio-gap counter in this build
        (FFMQ printed one from its game code - add with the FFMQ modules later).
+Step 5 RESULT: in-game save loads after a restart ("like my save games work"). PHASE 0 DONE
+       (airship flown by hand: later in the story).
+
+Dec 13 PHASE 1
+Step 1 RESULT (run-cov1.log, cov1.json/.jsonl, 39 min, 141656 fields): Tellah -> Waterway -> Damcyan ->
+       Edward, hovercraft ridden, battles, spells, menus. 2612 distinct sites. Capture slows the guest:
+       fps 59.88, 657 fields over 1.5 periods (normal runs ~80/30 min). No BRK. All interpreted.
+Step 2: recomp/profiles/cov1.json + .jsonl; recomp/generate.toml = FFMQ's recipe: cfg_roots,
+       no_host_root_scan, instruction_blocks + region_paced, profiles = cov1. (Before: /tmp copy.)
