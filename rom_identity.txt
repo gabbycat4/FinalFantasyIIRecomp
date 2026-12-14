@@ -1,0 +1,26 @@
+# ROM identity for Final Fantasy II — the single source of truth.
+#
+# Read by three consumers, so a revision change is made once, here:
+#   - the build   (CMake generates snesrecomp_rom_identity.h from this file)
+#   - tools/regen.sh
+#   - .github/workflows/release.yml
+#
+# Format is `key = value`, one per line; `#` starts a comment. Values may be
+# quoted. Leaving a digest empty means the build cannot verify a ROM it is
+# handed — it will say so rather than accept it.
+
+display_name    = Final Fantasy II
+rom_file        = Final Fantasy II (U) (V1.1).smc
+# Every digest of the bare image (copier header stripped), so the Retro
+# catalog can take a submission's identity from this file rather than ask
+# the submitter to hash the ROM again. The build verifies on crc32/sha256.
+expected_crc32  = 23084fcd
+expected_md5    = 27d02a4f03e172e029c9b82ac3db79f7
+expected_sha1   = 41a74eb369a7a91815529ef99ab1b20e2bdf3e26
+expected_sha256 = 414bacc05a18a6137c0de060b4094ab6d1b75105342b0bb36a42e45d945a0e4d
+rom_size        = 1048576
+mapping         = lorom
+region          = USA
+# What a mod package's [[target]] game_id must name to apply to this title
+# (snesrecomp/docs/MOD_PACKAGES.md). Stable across revisions on purpose.
+game_id         = finalfantasyii-usa

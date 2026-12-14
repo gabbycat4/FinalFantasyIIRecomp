@@ -1,0 +1,8 @@
+[submodule "snesrecomp"]
+	path = snesrecomp
+	url = https://github.com/gabbycat4/snesrecomp.git
+	branch = eye-comfort
+[submodule "recomp-ui"]
+	path = recomp-ui
+	url = https://github.com/mstan/recomp-ui.git
+	branch = master
