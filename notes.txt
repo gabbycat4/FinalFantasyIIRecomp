@@ -1,0 +1,28 @@
+FINAL FANTASY II (SNES, USA V1.1) RECOMP - DIARY
+=================================================
+Plan: ~/Projects/FinalFantasyII_SNES_recomp_plan.txt. Engine: gabbycat4/snesrecomp branch eye-comfort.
+
+Dec 13 PHASE 0
+Step 0 (Claude, read-only): the folder was already renamed to FinalFantasyIISNESRecomp (only the ROM in it).
+       ROM SHA-256 414bacc0...a0e4d = V1.1 as in the plan. probe_rom.py: LoROM, USA, no coprocessor,
+       1024 KiB, SRAM 8 KiB, checksum valid; default project name "FinalFantasyIiSNESRecomp"
+       (safe_slug lowercases the second I).
+Step 1 (user): setup_project.sh run from FFMQ's snesrecomp checkout (on eye-comfort) into
+       ~/Projects/_ff2-scaffold, --snesrecomp-url gabbycat4 (that checkout's origin = upstream)
+       --snesrecomp-ref eye-comfort, no netplay/boxart/generate/build/github. Pins: snesrecomp 79a63e22
+       (same as FFMQ), recomp-ui c48feeb (FFMQ: 41db92d - newer here), recomp-net 7a4d330, rbengine 2a03e73.
+Step 2: "Ii" -> "II" in CMakeLists.txt, README.md, .recomp.json, scripts/package_release.sh,
+       .github/workflows/release.yml (14 places); user moved the tree to ~/Projects/FinalFantasyIISNESRecomp
+       with the ROM (gitignored *.smc), commit 5f94646.
+Step 3 RESULT (regen + build-port + run1.log, 62 s): BOOTS AND PLAYS with no engine fix (FFMQ needed three;
+       they are in the fork). User got through the title, the opening (airship flying, story): "looked amazing".
+       regen: 4 roots, 0 AOT -> the whole game runs INTERPRETED for now (native 0, interpreted 53.6M
+       instructions in 62 s); main-thread cpu 29.7 s / 62 s. Pictures: 1 per field, median 16.635 ms,
+       11 intervals over 1.5 periods. No BRK. 20 compiler warnings in build.log. Display XG270 239.76 Hz,
+       RX 6600, Ryzen 7 2700, PS4 pad found. Native coverage = Phase 1.
+Step 4 RESULT (run2.log, 29 min, Baron -> Mist Cave -> Kaipo -> Underground Waterway, Rydia in the party,
+       stopped just before Tellah): user noticed nothing wrong. 104969 fields, every field 1 picture,
+       median 16.635 ms, 80 over 1.5 periods, max 243 ms (5 save-state saves + 1 load: Shift+F1 / F1 at
+       522 s, works). fps 60.063, main-thread cpu 870 s / 1748 s (all interpreted). No BRK.
+       save.srm written at exit (slot 1 has data, slots 3-4 empty); no audio-gap counter in this build
+       (FFMQ printed one from its game code - add with the FFMQ modules later).
