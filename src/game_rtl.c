@@ -35,6 +35,7 @@
 #include "game_rtl.h"
 
 #include "beam_frame_driver.h"
+#include "ff2_ppudump.h"   /* FF2_PPUDUMP field dumps (Phase 2 measuring) */
 
 void GameRunOneFrame(void)
 {
@@ -43,7 +44,8 @@ void GameRunOneFrame(void)
 
 void GameDrawPpuFrame(void)
 {
-    snes_beam_frame_driver_draw_ppu_frame();
+    /* = snes_beam_frame_driver_draw_ppu_frame(), + FF2_PPUDUMP dumps when set. */
+    (void)Ff2PpuDump_DrawFrame(0);
 }
 
 void GameSessionReset(void)

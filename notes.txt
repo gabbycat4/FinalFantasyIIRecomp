@@ -35,3 +35,43 @@ Step 1 RESULT (run-cov1.log, cov1.json/.jsonl, 39 min, 141656 fields): Tellah ->
        fps 59.88, 657 fields over 1.5 periods (normal runs ~80/30 min). No BRK. All interpreted.
 Step 2: recomp/profiles/cov1.json + .jsonl; recomp/generate.toml = FFMQ's recipe: cfg_roots,
        no_host_root_scan, instruction_blocks + region_paced, profiles = cov1. (Before: /tmp copy.)
+Step 2 RESULT (regen2: 949 roots -> 945 AOT + 124 LLE variants, 9 banks; run-native1.log 13.4 min, 48243
+       fields): user beat the Antlion, saved inside, no problems. Native bus cycles 1.26G vs interpreted
+       0.65G (66% native); main-thread cpu 304 s / 803 s = 38% (was 50%). Every field 1 picture, median
+       16.639 ms, 36 over 1.5 periods. No BRK, 0 dispatch misses. Commit 92e0643 (regen also adds 4 lines
+       to recomp/bank00.cfg: commit with the next step). Enough for now (FFMQ: new areas need almost
+       no new code); a second capture later only if a run shows heavy interpretation.
+
+Dec 14 PHASE 2 (measure the motion)
+Step 1: src/ff2_motion.c/.h = ffmq_motion.c with FF2_MOTION=<file> (same "FFMQMOT1" format, 12.6 KB a
+       field: end-of-field PPU regs + Mode 7 matrix, per-line BG scrolls, WRAM $0000-$1FFF, OAM);
+       main.c after_run_frame hook; CMakeLists; tools/ff2_motion.py = tools/ffmq_motion.py.
+       NOT recorded yet: per-line Mode 7 matrix (airship perspective HDMA) - add if the world map
+       needs it. gcc -fsyntax-only -Wall -Wextra clean (SDL3 headers from Lagoon's _deps).
+Step 1 RESULT (motion1.bin, 11255 fields, 3.1 min; user: cave (ran from 5 battles) -> world map -> hovercraft
+       -> battle near Kaipo with a spell + Edward -> Kaipo walking in lines, one talk -> out -> menu, save):
+       Scenes: title/load/menu = mode 0. FIELD (cave, town) = mode 1 + BG3 priority, TM $17 (BG1 BG2 BG3 OBJ).
+       BATTLE = mode 1 TM $1F (encounter transition TM $03 -> $00 first). WORLD MAP = MODE 7, TM $11
+       (BG1 + OBJ only, no HUD layer) - also while walking, not only the airship.
+       Field camera: BG1 = BG2 together, 1 px EVERY field while walking, 16 fields per tile, no per-line
+       splits -> perfectly even (240: 1/4 px per picture). Camera words $066A (x) / $066C (y) (also
+       $065A/$065E/$065C/$0660/$02E4). Map change = one big jump (34-45 fields blank/fade between).
+       KAIPO: BG2 also drifts on its own: extra moves every 8 fields ((0,2), (1,1), (-1,1)) = a layer
+       flowing 1 px per 8 fields (water/sand?) -> BG FLOW rhythm glide case (as FFMQ's water).
+       BG3 in town: the text box (+-8 px moves, per-line splits 59 fields).
+       WORLD MAP: walk 1 px every field, HOVERCRAFT 2 px every field: even. No per-line splits while
+       walking (flat). Mode 7 matrix per line not recorded (airship perspective: later, needs it).
+       Sprites (Kaipo OAM): hero 1 px every field (+ a 2-px blip every 8 fields = walk frame), NPCs
+       UNEVEN: pattern 0111010101110101 (10 px per 16 fields, 1-px moves with gaps) -> NPC rhythm
+       glide needed (FFMQ had the same idea).
+       BATTLE: BG1 has per-line splits in EVERY field (HDMA), BG1 jumps +-256 52x in one battle (tilemap
+       half switch: spell/effect?), -12 px/field x16 = running away. BG2 never moved: no screen shake
+       seen in these battles. Menu = mode 0, no motion.
+       Recording 12380 B/field, pictures normal while recording (14 over 1.5 periods).
+Step 2: src/ff2_ppudump.c/.h = ffmq_ppudump.c (FF2_PPUDUMP=<folder>, same "FFMQPPU1" v2 format: the 64
+       registers of every drawn line incl. the Mode 7 matrix per line, CGRAM/OAM, VRAM 64 KB, picture),
+       + FF2_PPUDUMP_EVERY=<n> (default 60) for denser dumps; hooked in game_rtl.c GameDrawPpuFrame
+       (capture only when set). tools/ppudump_survey.py copied. gcc -fsyntax-only -Wall -Wextra clean.
+       Questions: widescreen (whole town map in VRAM or streamed?), battle per-line splits and the
+       BG1 +-256 switch, world map Mode 7 matrix (flat while walking?).
+       (The Phase 2 step 1 commit had not happened: committed together with this step.)

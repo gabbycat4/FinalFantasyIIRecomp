@@ -28,6 +28,7 @@
 #include "host_main.h"
 #include "game_rtl.h"
 #include "snesrecomp_rom_identity.h"  /* generated from rom_identity.txt */
+#include "ff2_motion.h"
 
 #ifndef __ANDROID__
 #define SDL_MAIN_HANDLED 1
@@ -42,6 +43,13 @@
 #define SNES_GAME_VERSION "dev"
 #endif
 
+/* Phase 2 measurement: FF2_MOTION=<file> records every field (src/ff2_motion.c). */
+static void GameAfterRunFrame(const SnesDesktopHostFrameStats *stats)
+{
+    (void)stats;
+    Ff2MotionAfterFrame();
+}
+
 static const SnesDesktopHostGame kGameHost = {
     .display_name        = "Final Fantasy II",
     .window_title        = "Final Fantasy II",
@@ -53,6 +61,7 @@ static const SnesDesktopHostGame kGameHost = {
     .build_version       = SNES_GAME_VERSION,
     .game_info           = &kGameInfo,
     .num_players         = 2,
+    .after_run_frame     = GameAfterRunFrame,
     /* Battery-backed SRAM shows the launcher's SAVES panel. Leave NULL for a
      * title without one. The path is exe-relative. */
     .sram_path           = "saves/save.srm",
