@@ -636,7 +636,9 @@ static int Refuse(const Ff2Field *f)
     for (int y = 0; y < NL; y++) {
         if (INIDISP(y) & 0x80) continue;
         if ((BGMODE(y) & 7) != 1) return 1;
-        if (MOSAIC(y) & 0xf) return 2;
+        /* FF2 (Dec 14): its fields keep MOSAIC = $03 (BG1+BG2 enabled, size 1 = no effect);
+         * only a real mosaic (size > 1 on an enabled layer) is refused. */
+        if ((MOSAIC(y) & 0xf) && (MOSAIC(y) >> 4)) return 2;
         if (TMW(y)) return 3;
         /* Dec 10 (Bone Dungeon B1: wading in the water = translucent sprites, CGADSUB $50 with
          * BG2 on the sub screen; 518 refused fields in that room, each a plain picture without

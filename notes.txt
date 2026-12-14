@@ -142,3 +142,10 @@ Step 1: src/ff2_layers.c/.h = FFMQ's ffmq_layers.c unchanged (FFMQ_ -> FF2_, 134
        sub-screen colour math (Kaipo) are refused for now. game_rtl.c: WaitIdle + AfterField(capture);
        main.c draw_frame/draw_inbetween. gcc -fsyntax-only -Wall -Wextra clean (engine -Wcomment only).
        Backups /tmp/ff2-*.before4.
+Step 1 RESULT (run-layers1.log, glide1.csv, 14830 fields: Toroia town + castle, one battle): user "town smoother
+       to me? hard to tell, some blur flash" -> NOT REAL: built 0, refused 14830 (mosaic 12447, not mode 1 1439,
+       forced blank 860, windows 84). 0 audio gaps; 4 pictures per field 14706.
+       Cause: FF2 keeps MOSAIC $03 (BG1+BG2 enabled) with size 1 (= no effect) on its fields; FFMQ's Refuse()
+       refused any enabled mosaic bit. The "blur flash" = the untreated LED start/stop.
+Step 1b: Refuse() rule 2 only for a real mosaic: (MOSAIC & $0F) && (MOSAIC >> 4). Self-check still guards.
+       Backup /tmp/ff2_layers.c.before-mosaic1. gcc clean.
