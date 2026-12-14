@@ -290,3 +290,6 @@ Step 2i RESULT (run-air8.log): user "it's fixed, it looks great" - the hovercraf
        WORKS (per-picture Mode 7 + air camera + map sprites by projection). Still open: the start/stop flash over
        dense trees (native-resolution airship pictures move in 4-output-px hops at low speed) -> draw the airship
        view at output resolution (GPU) next.
+Dec 14 ~03:00 END OF SESSION. Handoff: ~/Projects/FF2_HANDOFF_Dec14_2026.txt (state, how to test, next steps:
+       1 airship at output resolution (GPU mode 7 layer, the tree flash), 2 the 'not mode 1 1938' refusals,
+       3 plasma performance, 4 reduced encounters, 5 rest of Phase 5, 6 release; lessons of the night).
