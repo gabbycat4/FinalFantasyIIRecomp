@@ -29,6 +29,7 @@
 #include "game_rtl.h"
 #include "snesrecomp_rom_identity.h"  /* generated from rom_identity.txt */
 #include "ff2_motion.h"
+#include "ff2_screen.h"
 
 #ifndef __ANDROID__
 #define SDL_MAIN_HANDLED 1
@@ -50,6 +51,12 @@ static void GameAfterRunFrame(const SnesDesktopHostFrameStats *stats)
     Ff2MotionAfterFrame();
 }
 
+/* Phase 3: screen type (FF2_SCREEN), pictures per second (FF2_PPS), second core. */
+static void GameAfterConfig(void)
+{
+    Ff2Screen_AfterConfig();
+}
+
 static const SnesDesktopHostGame kGameHost = {
     .display_name        = "Final Fantasy II",
     .window_title        = "Final Fantasy II",
@@ -62,6 +69,13 @@ static const SnesDesktopHostGame kGameHost = {
     .game_info           = &kGameInfo,
     .num_players         = 2,
     .after_run_frame     = GameAfterRunFrame,
+    /* Phase 3: screen type (FF2_SCREEN) and the second core (src/ff2_screen.c). */
+    .after_config        = GameAfterConfig,
+    .emulation_thread    = Ff2Screen_SecondCore,
+    .pin_thread          = Ff2Screen_PinThread,
+    /* Phase 3: FF2_PPS=120|240 decouples pictures from fields. */
+    .presentation_hz     = Ff2Screen_PresentationHz,
+    .simulation_hz_after_config = Ff2Screen_SimulationHz,
     /* Battery-backed SRAM shows the launcher's SAVES panel. Leave NULL for a
      * title without one. The path is exe-relative. */
     .sram_path           = "saves/save.srm",

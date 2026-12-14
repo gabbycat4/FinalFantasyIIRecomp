@@ -75,3 +75,34 @@ Step 2: src/ff2_ppudump.c/.h = ffmq_ppudump.c (FF2_PPUDUMP=<folder>, same "FFMQP
        Questions: widescreen (whole town map in VRAM or streamed?), battle per-line splits and the
        BG1 +-256 switch, world map Mode 7 matrix (flat while walking?).
        (The Phase 2 step 1 commit had not happened: committed together with this step.)
+Step 2 RESULT (dump1: 443 dumps every 30 fields + scene changes, motion2.bin; user: Kaipo end to end both
+       ways, hovercraft over every reachable area, one battle: Rydia spell, item, attack, ran). Commit a4489f8.
+       New tool tools/ff2_dumpinfo.py (per dump: mode, TM/TS, colour math, BG map sizes, scrolls, tilemap words
+       changed since the previous dump; Mode 7: matrices per field).
+       KAIPO: BG1 map $1800 64x32 tiles (512x256 px), BG2 $3000 64x64 (static: 0 words change), BG3 $2800.
+         BG1 is STREAMED: changed tiles sit at the view edges (columns -1/0/1 and 30..33, rows 0..3 and
+         27..31) -> only ~1 tile of margin beyond the 256x224 view. COLOUR MATH WITH THE SUB SCREEN on every
+         Kaipo field: CGWSEL $02 (sub screen), CGADSUB $43 (add, halve, BG1+BG2), TS $11 (BG1 + OBJ).
+         The cave (motion1 650/2100) has NO colour math (CGWSEL/CGADSUB 0) -> Kaipo-specific (its
+         drifting BG2 = a translucent layer?). FFMQ's builder REFUSES sub-screen math -> Phase 4 must add it,
+         or every Kaipo field shows the plain picture (no glide/soft camera/softening there).
+       WORLD MAP: Mode 7 with the IDENTITY matrix (256,0,0,256), ONE matrix per field, centre = scroll +
+         (120,120): a FLAT plane, i.e. a 1024x1024 BG scrolled by whole pixels (walk 1, hovercraft 2 px/field).
+         TS $11/$01, no colour math. The game streams map rows/columns into the 128x128-tile plane 53-64
+         tiles (424-512 px) from the view centre -> the plane around the view is always correct far beyond
+         the screen. => world-map smoothing = a flat layer (easy, no perspective while walking/hovercraft);
+         airship perspective still to measure (not reachable yet).
+       BATTLE: BG1 $6000 64x64, BG2 $5800 64x32, BG3 $7000 64x64; TS 0, no colour math; per-line splits on
+         BG2 (21 V values) and BG3 (127-135 V values: the menu windows), BG1 2 H values. Detail in Phase 4.
+       WIDESCREEN (first answer): world map EASY (correct map ~ +-420 px around the view; a 16:9 view needs
+         +-200). Towns/dungeons MODERATE: the game streams only ~1 tile beyond the 256 view, so the extra
+         sides must be drawn from the map in WRAM (find it) - as the plan expected. Battles/menus stay 4:3.
+
+Dec 14 PHASE 3 (240 architecture)
+Step 1: src/ff2_screen.c/.h + src/ff2_affinity.c/.h = FFMQ's (FFMQ_ -> FF2_): FF2_SCREEN=monitor|tv|tvfill,
+       FF2_PPS=60|120|240 (240: 59.94 fields/s, pictures at 4x the field rate), FF2_SECOND_CORE (default on
+       above 60 / TV), FF2_PIN, FF2_WHOLE_PIXELS, OpenGL presenter forced above 60 (for the layers later);
+       exit line "[ff2] exit report: ... audio gaps (skips) while playing: N" (engine fork counter) + idle
+       replays. main.c: after_config, emulation_thread, pin_thread, presentation_hz,
+       simulation_hz_after_config. No layers yet: at 240 each field's picture is shown 4 times.
+       gcc -fsyntax-only -Wall -Wextra clean. Backups /tmp/ff2-*.before3.
