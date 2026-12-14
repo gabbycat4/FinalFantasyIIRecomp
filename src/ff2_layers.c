@@ -389,11 +389,65 @@ static void SubBake(const Ff2Field *f, int bg)
     }
 }
 
+/* FF2 (Dec 14): the WORLD MAP is Mode 7 with the identity matrix (A = D = 256, B = C = 0), one setting
+ * for the whole field (walking, chocobo, hovercraft; Phase 2): the engine's mode 7 line
+ * (ppu.c PpuDrawBackground_mode7) then shows plane pixel (x + M7HOFS, line + M7VOFS) mod 1024 -
+ * an ordinary scrolling 1024x1024 layer. Built as BG1 (depth 3: between OBJ priority 0 and 1),
+ * so camera, glide, still softening work there. Anything else in mode 7 (the airship's per-line
+ * zoom, rotation, flips, EXTBG, M7SEL wrap modes, mixed modes in one field) is refused. */
+#define M7(y, i) ((int16_t)g16(&R(y)[28 + 2 * (i)]))
+static int M7Hs(const Ff2Field *f, int y) { return ((int16_t)(M7(y, 6) << 3)) >> 3; }
+static int M7Vs(const Ff2Field *f, int y) { return ((int16_t)(M7(y, 7) << 3)) >> 3; }
+static int FirstVisible(const Ff2Field *f)
+{
+    int y0 = 0;
+    while (y0 < NL - 1 && (INIDISP(y0) & 0x80)) y0++;
+    return y0;
+}
+static int Mode7FlatOk(const Ff2Field *f, int y)
+{
+    const int y0 = FirstVisible(f);
+    if ((BGMODE(y0) & 7) != 7) return 0;                         /* mixed modes in one field */
+    if (M7(y, 0) != 256 || M7(y, 1) || M7(y, 2) || M7(y, 3) != 256) return 0;
+    if (R(y)[10]) return 0;                                       /* M7SEL: wrap, no flips */
+    if (R(y)[11] & 0x40) return 0;                                /* EXTBG */
+    if (TM(y) & 0x0e) return 0;                                   /* only BG1 (+ OBJ) */
+    if (CGWSEL(y) & 1) return 0;                                  /* direct colour */
+    for (int i = 4; i < 8; i++) if (M7(y, i) != M7(y0, i)) return 0;   /* one setting per field */
+    return 1;
+}
+static int Mode7Field(const Ff2Field *f) { return (BGMODE(FirstVisible(f)) & 7) == 7; }
+static unsigned long long s_m7_fields;
+static int Mode7Row(const Ff2Field *f, unsigned my, unsigned mx, int n, Texel *out)
+{
+    const uint16_t depth = (uint16_t)(3 << 12 | 0xfff);
+    const unsigned yy = my & 1023;
+    int any = 0;
+    for (int i = 0; i < n; i++) {
+        const unsigned x = (mx + (unsigned)i) & 1023;
+        const unsigned tile = f->vram[((yy >> 3) * 128 + (x >> 3)) & 0x7fff] & 0xff;
+        const unsigned pix = f->vram[(tile * 64 + (yy & 7) * 8 + (x & 7)) & 0x7fff] >> 8;
+        if (!pix) continue;
+        out[i][0] = (uint16_t)((f->cgram[pix] & 0x7fff) | 0x8000);
+        out[i][1] = depth;
+        any = 1;
+    }
+    return any;
+}
+
 static void BuildBg(const Ff2Field *f, int bg)
 {
     memset(s_bg[bg], 0, sizeof s_bg[bg]);
     int hs = 0, vs = 0;
-    const int rigid = Rigid(f, bg, &hs, &vs);
+    const int m7 = Mode7Field(f);
+    if (m7 && bg) { s_cur.rigid[bg] = 0; s_cur.key[bg] = 0; return; }   /* mode 7: BG1 only */
+    const int rigid = m7 ? 1 : Rigid(f, bg, &hs, &vs);
+    if (m7) {
+        const int y0 = FirstVisible(f);
+        hs = M7Hs(f, y0) & 1023; vs = M7Vs(f, y0) & 1023;
+        for (int y = 0; y < NL; y++) s_odd[y] = 0;
+        ++s_m7_fields;
+    }
     int any = 0;
     s_cur.rigid[bg] = rigid; s_cur.hs[bg] = hs; s_cur.vs[bg] = vs;
     {
@@ -417,6 +471,7 @@ static void BuildBg(const Ff2Field *f, int bg)
         const int wmap = (BGXSC(y0, bg) & 1) ? 512 : 256, hmap = (BGXSC(y0, bg) & 2) ? 512 : 256;
         s_cur.ww[bg] = big ? wmap * 2 : wmap;
         s_cur.wh[bg] = big ? hmap * 2 : hmap;
+        if (m7) { s_cur.key[bg] = 1u << 30; s_cur.ww[bg] = s_cur.wh[bg] = 1024; }
     }
     for (int ly = 0; ly < LH; ly++) {
         const int sy = ly - MARGIN;
@@ -425,6 +480,8 @@ static void BuildBg(const Ff2Field *f, int bg)
             if (!(TM(y) & (1 << bg))) continue;             /* rigid and off everywhere */
             if (sy >= 0 && sy < NL && s_odd[sy])            /* a line with its own scroll */
                 any |= BgRow(f, y, bg, (unsigned)(sy + 1 + VS(y, bg)), (unsigned)(HS(y, bg) - MARGIN), LW, &s_bg[bg][ly][0]);
+            else if (m7)
+                any |= Mode7Row(f, (unsigned)(sy + 1 + vs), (unsigned)(hs - MARGIN), LW, &s_bg[bg][ly][0]);
             else
                 any |= BgRow(f, y, bg, (unsigned)(sy + 1 + vs), (unsigned)(hs - MARGIN), LW, &s_bg[bg][ly][0]);
         } else {
@@ -795,7 +852,8 @@ static int Refuse(const Ff2Field *f)
     int bright = -1;
     for (int y = 0; y < NL; y++) {
         if (INIDISP(y) & 0x80) continue;
-        if ((BGMODE(y) & 7) != 1) return 1;
+        if ((BGMODE(y) & 7) != 1 && !((BGMODE(y) & 7) == 7 && Mode7FlatOk(f, y))) return 1;
+        if ((BGMODE(y) & 7) == 1 && Mode7Field(f)) return 1;      /* mixed modes */
         /* FF2 (Dec 14): its fields keep MOSAIC = $03 (BG1+BG2 enabled, size 1 = no effect);
          * only a real mosaic (size > 1 on an enabled layer) is refused. */
         if ((MOSAIC(y) & 0xf) && (MOSAIC(y) >> 4)) return 2;
@@ -913,6 +971,7 @@ static void Report(void)
                 s_steady_fields, s_rhythm_slots, s_trail_copies);
     if (s_calm_shake > 0)
         fprintf(stderr, "[ff2_layers] calm shake: %u battle background shake moves not shown\n", s_shake_moves);
+    fprintf(stderr, "[ff2_layers] world map (flat mode 7) fields built as BG1: %llu\n", s_m7_fields);
     fprintf(stderr, "[ff2_layers] sub-screen colour math (town water) baked into BG2: %llu fields; wading sprites: %llu pixels in %llu fields\n",
             s_submath_fields, s_wade_px, s_wade_fields);
     if (s_helper_ok > 0)

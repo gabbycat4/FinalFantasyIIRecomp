@@ -189,3 +189,15 @@ Step 1f: WadeBake() after BuildObj (non-delay path): where the main top is a mat
        and the sub-screen top is that sprite, the SPRITE texel (s_obj + its group) gets the math result (raw
        BG2 colour from s_bgraw, saved in SubBake) and a depth one level above that BG -> it moves with the hero.
        Exit line adds "wading sprites: N pixels in M fields". Backup /tmp/ff2_layers.c.before-wade. gcc clean.
+Step 1f RESULT (run-layers6.log, 9052 fields, Toroia + water): user "the stutter is gone". built 6424, exact 6424,
+       WRONG 0; wading 69641 px in 832 fields; town water 4816 fields; glide 6316 moving fields; 0 audio gaps.
+       Main-thread build 3.42 ms mean (was 1.4 in FFMQ-like fields), max 9.0 ms; helper waits > 0.5 ms 432,
+       longest 4.6 ms -> watch on the plasma PC (i5); SubBake/WadeBake are per pixel, optimise if needed.
+       Commit 4ae05cc.
+Step 2a: WORLD MAP (flat mode 7) built as BG1: Mode7FlatOk() per line (identity matrix, M7SEL 0, no EXTBG, TM only
+       BG1+OBJ, no direct colour, same HOFS/VOFS/centre on every line, no mixed modes); BuildBg(0) takes
+       hs/vs = M7HOFS/M7VOFS (13-bit signed) & 1023, rows from Mode7Row(): plane pixel (x + H, line + V) mod
+       1024 with line = sy + 1 (as BgRow), tile = VRAM low byte, pixel = high byte at tile*64, colour =
+       CGRAM[pixel], depth 3 (OBJ 0 < BG1 < OBJ 1). Key bit 30, map 1024x1024. The airship's per-line zoom stays
+       refused. Exit line "world map (flat mode 7) fields built as BG1: N". Backup
+       /tmp/ff2_layers.c.before-mode7. gcc clean.
