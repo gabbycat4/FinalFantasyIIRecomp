@@ -62,7 +62,7 @@ exec bash "$IMPL" \
   --runtime-dir mods \
   --build-dir "$BUILD_DIR" \
   --artifact "$PLATFORM" \
-  --exe-name FinalFantasyIiSNESRecomp \
+  --exe-name FinalFantasyIISNESRecomp \
   --zip-prefix finalfantasyii \
   --display-name "Final Fantasy II" \
   --rom-hint "$ROM_FILE" \

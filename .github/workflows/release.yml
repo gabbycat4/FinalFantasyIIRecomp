@@ -70,7 +70,7 @@ permissions:
   contents: read
 
 env:
-  EXE_NAME: FinalFantasyIiSNESRecomp
+  EXE_NAME: FinalFantasyIISNESRecomp
   ZIP_PREFIX: finalfantasyii
 
 jobs:

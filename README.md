@@ -56,8 +56,8 @@ both from ever being committed.
 ## Run
 
 ```sh
-./build/FinalFantasyIiSNESRecomp                     # launcher picks the ROM
-./build/FinalFantasyIiSNESRecomp /path/to/Final Fantasy II (U) (V1.1).smc # or name it and skip the launcher
+./build/FinalFantasyIISNESRecomp                     # launcher picks the ROM
+./build/FinalFantasyIISNESRecomp /path/to/Final Fantasy II (U) (V1.1).smc # or name it and skip the launcher
 ```
 
 With no ROM on the command line the build opens the recomp-ui launcher: a ROM

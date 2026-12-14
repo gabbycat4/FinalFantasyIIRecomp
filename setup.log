@@ -1,0 +1,62 @@
+== Probing ROM ==
+  title (header):   FINAL FANTASY 2
+  mapping / region: lorom / USA (North America)
+  coprocessor:      none
+  size:             1024 KiB ROM, 8 KiB SRAM
+  crc32 / sha256:   23084fcd / 414bacc05a18a6137c0de060b4094ab6d1b75105342b0bb36a42e45d945a0e4d
+== New SNES project ==
+  repo:       /home/salemkitty/Projects/_ff2-scaffold/FinalFantasyIiSNESRecomp
+  title:      Final Fantasy II
+  rom:        Final Fantasy II (U) (V1.1).smc (lorom, USA, crc32 23084fcd)
+  zip prefix: finalfantasyii
+  players:    2 (multitap: off)
+  netplay:    0 (rollback engine included with netplay)
+  recomp-ui:  master (boxart + metadata fetched: 0)
+  mods:       on (always: loader, Mods page, netplay mod-set gate)
+  CI:         1
+  generate:   0 (build: 0)
+  github:     no (local repo only)
+== Checking framework remotes ==
+  ok  snesrecomp -> https://github.com/gabbycat4/snesrecomp.git
+  ok  recomp-ui -> https://github.com/mstan/recomp-ui.git
+== Creating layout ==
+Project metadata: /home/salemkitty/Projects/_ff2-scaffold/FinalFantasyIiSNESRecomp/.recomp.json
+== Seeding analysis config ==
+  No boxart in the project. To add your own, place it at:
+    launcher_assets/img/boxart.tga   (32-bit uncompressed TGA; the launcher's art)
+    launcher_assets/img/boxart.png   (optional copy for the README)
+  It is staged beside the executable on the next build.
+== Adding submodules ==
+Submodule 'external/shared-cores/recomp-diagnostics-core' (https://github.com/mstan/recomp-diagnostics-core.git) registered for path 'snesrecomp/external/shared-cores/recomp-diagnostics-core'
+Submodule 'external/shared-cores/recomp-input-core' (https://github.com/mstan/recomp-input-core.git) registered for path 'snesrecomp/external/shared-cores/recomp-input-core'
+Submodule 'external/shared-cores/recomp-mod-core' (https://github.com/mstan/recomp-mod-core.git) registered for path 'snesrecomp/external/shared-cores/recomp-mod-core'
+Submodule 'external/shared-cores/recomp-persistence-core' (https://github.com/mstan/recomp-persistence-core.git) registered for path 'snesrecomp/external/shared-cores/recomp-persistence-core'
+Submodule 'lib/recomp-net' (https://github.com/RetroPortingToolKit/recomp-net.git) registered for path 'snesrecomp/lib/recomp-net'
+Submodule 'lib/retcomm-rbengine' (https://github.com/RetroPortingToolKit/rbengine.git) registered for path 'snesrecomp/lib/retcomm-rbengine'
+Cloning into '/home/salemkitty/Projects/_ff2-scaffold/FinalFantasyIiSNESRecomp/snesrecomp/external/shared-cores/recomp-diagnostics-core'...
+Cloning into '/home/salemkitty/Projects/_ff2-scaffold/FinalFantasyIiSNESRecomp/snesrecomp/external/shared-cores/recomp-input-core'...
+Cloning into '/home/salemkitty/Projects/_ff2-scaffold/FinalFantasyIiSNESRecomp/snesrecomp/external/shared-cores/recomp-mod-core'...
+Cloning into '/home/salemkitty/Projects/_ff2-scaffold/FinalFantasyIiSNESRecomp/snesrecomp/external/shared-cores/recomp-persistence-core'...
+Cloning into '/home/salemkitty/Projects/_ff2-scaffold/FinalFantasyIiSNESRecomp/snesrecomp/lib/recomp-net'...
+Cloning into '/home/salemkitty/Projects/_ff2-scaffold/FinalFantasyIiSNESRecomp/snesrecomp/lib/retcomm-rbengine'...
+Submodule path 'snesrecomp/external/shared-cores/recomp-diagnostics-core': checked out 'd1b1e8a8163f9098cc2b052f953d5bdbf98a901a'
+Submodule path 'snesrecomp/external/shared-cores/recomp-input-core': checked out '9eb46f920365d14f544c28b653cfe07e21687670'
+Submodule path 'snesrecomp/external/shared-cores/recomp-mod-core': checked out '7bf874d692243bba04edba9c277bb6b28153a5d8'
+Submodule path 'snesrecomp/external/shared-cores/recomp-persistence-core': checked out '6d5d4a17284a1871087d6c06575c505b8de29ba2'
+Submodule path 'snesrecomp/lib/recomp-net': checked out '7a4d330ecf995b881d167234da3c0b01675fd512'
+Submodule path 'snesrecomp/lib/retcomm-rbengine': checked out '2a03e73693acee0fb78076ea058642c931bef12e'
+== Rendering from the pinned framework (79a63e22) ==
+== Framework pins ==
+snesrecomp=79a63e227befc0657b89ae396848c3829794029f
+recomp-ui=c48feeb062cb21cedd8ffec917f4f4e67b509d02
+recomp-net=7a4d330ecf995b881d167234da3c0b01675fd512
+retcomm-rbengine=2a03e73693acee0fb78076ea058642c931bef12e
+== Committed scaffold ==
+
+Ready: /home/salemkitty/Projects/_ff2-scaffold/FinalFantasyIiSNESRecomp
+
+Next:
+  cd '/home/salemkitty/Projects/_ff2-scaffold/FinalFantasyIiSNESRecomp'
+  bash tools/regen.sh   # uses the ROM recorded in rom.cfg
+  cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j
+  $EDITOR src/game_rtl.c       # the port starts here

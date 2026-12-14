@@ -5,7 +5,7 @@
   "type": "recomp",
   "toolchain": "snesrecomp",
   "status": "exploring",
-  "project": "FinalFantasyIiSNESRecomp",
+  "project": "FinalFantasyIISNESRecomp",
   "original": {
     "region": "USA",
     "sha1": "41a74eb369a7a91815529ef99ab1b20e2bdf3e26"
