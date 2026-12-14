@@ -31,6 +31,7 @@
 #include "ff2_motion.h"
 #include "ff2_screen.h"
 #include "ff2_layers.h"
+#include "ff2_comfort.h"
 
 #ifndef __ANDROID__
 #define SDL_MAIN_HANDLED 1
@@ -55,6 +56,7 @@ static void GameAfterRunFrame(const SnesDesktopHostFrameStats *stats)
 /* Phase 3: screen type (FF2_SCREEN), pictures per second (FF2_PPS), second core. */
 static void GameAfterConfig(void)
 {
+    Ff2Comfort_AfterConfig();   /* first: saved/default settings become the FF2_* switches */
     Ff2Screen_AfterConfig();
 }
 
@@ -80,6 +82,8 @@ static const SnesDesktopHostGame kGameHost = {
     /* Phase 4: this field's GPU layers (src/ff2_layers.c), above 60 pictures/s. */
     .draw_frame          = Ff2Layers_DrawFrame,
     .draw_inbetween      = Ff2Layers_DrawInbetween,
+    /* Comfort menu (Ctrl+M / Select+L), src/ff2_comfort.c, from FFMQ. */
+    .game_menu           = &kFf2ComfortMenu,
     /* Battery-backed SRAM shows the launcher's SAVES panel. Leave NULL for a
      * title without one. The path is exe-relative. */
     .sram_path           = "saves/save.srm",

@@ -201,3 +201,17 @@ Step 2a: WORLD MAP (flat mode 7) built as BG1: Mode7FlatOk() per line (identity 
        CGRAM[pixel], depth 3 (OBJ 0 < BG1 < OBJ 1). Key bit 30, map 1024x1024. The airship's per-line zoom stays
        refused. Exit line "world map (flat mode 7) fields built as BG1: N". Backup
        /tmp/ff2_layers.c.before-mode7. gcc clean.
+Step 2a RESULT (run-layers7.log, 7130 fields): user "walking on the world map smooth", no jump at airship take-off.
+       built 5378 exact, WRONG 0; world map fields built 2606; refused not mode 1 979 (airship), mosaic 267
+       (battle-start swirl), forced blank 506. 0 audio gaps. Build 2.0 ms mean.
+Dec 14 USER: order = Comfort menu next, then airship smoothing. NEW WISH added to the plan (Phase 5 + feature list):
+       REDUCED RANDOM ENCOUNTERS (Normal / Fewer / Rare), Vay/Lunar style - search romhacking.net patches first.
+
+Dec 14 PHASE 5 (comfort)
+Step 1: COMFORT MENU src/ff2_comfort.c/.h from FFMQ (Ctrl+M / Select+L, config.ini [Comfort], env vars override
+       for a run). Rows: Screen (Monitor/TV/TV fill, next start), Pictures/sec 60/120/240 (default 240, next start),
+       Whole pixels (default On, next start), Camera Instant/Gentle/Soft (default Soft, live), Still soften
+       Off/Light 30/Medium 40/Strong 50 (default Medium, live), Screen shake Calm/Shown (FF2_CALM_SHAKE: the
+       layers' battle-background calm shake, live), Smooth movers On/Off (live). FFMQ's dash, battle speed and
+       flash rows left out (FF2 equivalents later: battle fast-forward, encounters, flashes). main.c: after_config
+       calls Ff2Comfort_AfterConfig first; .game_menu. Rows 34 px apart. gcc clean. Backups /tmp/ff2-*.before5.
