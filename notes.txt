@@ -215,3 +215,78 @@ Step 1: COMFORT MENU src/ff2_comfort.c/.h from FFMQ (Ctrl+M / Select+L, config.i
        layers' battle-background calm shake, live), Smooth movers On/Off (live). FFMQ's dash, battle speed and
        flash rows left out (FF2 equivalents later: battle fast-forward, encounters, flashes). main.c: after_config
        calls Ff2Comfort_AfterConfig first; .game_menu. Rows 34 px apart. gcc clean. Backups /tmp/ff2-*.before5.
+Step 1 RESULT (run-menu1.log): menu opens, live Still soften changes apply (40 -> 30 -> 0 -> 40), [Comfort] saved in
+       config.ini; built 3119 exact, world map 372, 0 audio gaps. User: Light vs Medium hard to tell (as FFMQ).
+       Commit d100a9b.
+Dec 14 USER LINK: datacrystal FF4 RAM map -> encounter counter $0686; TASVideos post 287057 has the encounter
+       routine (details in the plan, Phase 5 REDUCED RANDOM ENCOUNTERS): rate tables $0E:C300/$C340/$C341/$C342,
+       threshold $0606, compare $00:8991. Also $1704 vehicle, $06E3 screen shake, $0140 in battle.
+Step 2b (AIRSHIP smoothing, ff2_layers.c): Mode7FlatOk accepts A = D > 0, B = C = 0 per line (the airship's HDMA zoom),
+       same scroll/centre on all lines. BuildBg(0): flat -> the Step 2a layer; otherwise AIRSHIP: AirParams (h, v,
+       x0, y0 13-bit; zoom per line, 0 = blank/BG1 off), the previous built field's scroll/zoom (prev_ok =
+       s_prev.ok && last field airship), the plane (VRAM 64 KB) + CGRAM copied into the bank; s_bg[0] screen
+       part drawn by AirRow() at the field position = the engine's PpuDrawBackground_mode7 integer formula
+       (clipped H/V, & ~63, line = sy + 1, uint32 wrap) for the self-check; not rigid (no camera).
+       Submit(): for an airship field each picture is drawn on the CPU (256x224) by AirRow at h,v = this field
+       minus (1 - t) of the move (|move| <= 64 px, wrap 1024) in 1/256 px, zoom per line interpolated from the
+       previous field (take-off/landing); slot 1, a new version every picture (upload ~230 KB/picture);
+       t = 1 = the exact field. Still softening speed = map move x 256 / zoom at the middle line.
+       Exit line adds "airship (per-line zoom) fields: N". Backup /tmp/ff2_layers.c.before-airship. gcc clean.
+Step 2b RESULT (run-air1.log, 3095 fields): airship fields 1735, world map 853, built 2655 exact, WRONG 0, every field 4
+       pictures, 0 audio gaps. User: "a little blurry; on the green grass, stopped -> moving the airship is flickery,
+       the blur flash like the hero before" = the airship goes 0 -> 8 map px/field in one field and still softening
+       dropped 40% -> 0 in that field (cam_speed > 1 at once).
+Step 2c: AIR CAMERA (BuildBg airship branch): shown view = real + lag; shown speed changes by at most acc per field
+       (Camera Soft 0.5 = 16 fields to full speed, Gentle 1.0, Instant 0 = real view), target speed = the largest
+       that can still brake to 0 within |real - shown| at -acc per field: w(w/acc + 1)/2 = |d| (python model: no
+       overshoot, settles exactly; trails 60 map px at 8 px/field; reset if a move > 32 or lag > 96). AirParams
+       dh/dv, lag/plag, speed; Submit draws real - (1-t) move + lag interpolated. Still softening speed = shown
+       speed / 8 (fades over the ease). Backup /tmp/ff2_layers.c.before-aircam. gcc clean.
+Step 2c RESULT (run-air2): user "wonky: jumps, the whole screen shakes; still blurry". CAUSE (my formula): FF2 moves
+       the Mode 7 CENTRE with the scroll (M7X/Y = H/V + 120 every field, dump2), so H - X0 is constant and the view
+       is positioned by X0/Y0 (1:1 in map px); with zoom A the H term moves the view by A/256 per px. The in-betweens
+       (Step 2b) shifted H only -> 1.5-3x too far = the "blur"; the air camera's 60 px lag x 1.5-3 = jumps/shake.
+Step 2d: AirRow(h, v, x0, y0, sxq, syq): the field's own integer H/V/centre (exact engine path at shift 0) + a view
+       shift in 1/256 map px added to the centre term; move per field = the CENTRE's move (wrapped 1024); Submit
+       shift = -(1-t) move + lag(t). Backup /tmp/ff2_layers.c.before-aircentre. gcc clean.
+Step 2d RESULT (run-air3): user "flying way better"; BUG: near the hovercraft / a town the hovercraft "moves all
+       around the screen" and the airship gets jumpy; trees (dense green) still give a start blur flash.
+       Cause: map things drawn as SPRITES (hovercraft, ...) were placed at the game's real position while the plane
+       was shown up to ~60 map px behind (air camera lag).
+Step 2e: per sprite group the screen centre (s_grp_x/y, from slot positions after GroupSprites); Submit: on airship
+       fields non-HUD groups off the screen centre move with the shown view: -(lag(t) map px) x 256 / zoom at
+       the group's line. Centre groups (|x - 128| <= 28, 72 <= y <= 160: the player's airship + shadow) never
+       shift. Backup /tmp/ff2_layers.c.before-airsprites. gcc clean.
+Step 2e RESULT (run-air4): user: the hovercraft still moves around, near a town the airship jumps all around; the
+       start flash over dense trees is harsh. Trees: the airship picture is drawn at NATIVE resolution, so a slow
+       (eased) start moves the view < 1 native px per picture = 4-output-px hops at uneven times (Lagoon rhythm
+       lesson) -> needs drawing at output resolution (GPU Mode 7 layer in the engine fork) - after the sprite bug.
+Step 2f: FF2_AIR_LOG=<file>: per airship field: centre, move, lag, speed, groups (move, hud, centre, rhythm
+       residuals) and every visible slot (x, y, group). Measuring run for the sprite/airship jump bug.
+Step 2f RESULT (air1.log, 3168 airship fields; user circled the parked hovercraft, flew around a town, back): the air
+       camera's lag reached 86-188 px on turn-backs (python model of a reversal: 188) -> the |lag| > 96 reset fired
+       15x = the airship "jumps"; 42 fields |lag| > 90. The map sprite shift (lag x 256/zoom at the line) is only a
+       rough perspective at such lags -> the hovercraft slid. The player's airship (slots 91-95, 112-113) sits at
+       ~124,114 in its own group (centre rule OK).
+Step 2g: air camera Soft acc 1.0 (8 fields), Gentle 2.0; braking against the real move x2; lag capped at 64 (no reset;
+       model: reversal max speed change 2 px/field, start/stop 1.0, normal trail 28 px). Map sprites placed by
+       AirProject(): the exact perspective of the shown view's shift (bisection on the per-line map row, x by the
+       zoom at the new line) instead of their glide. Backup /tmp/ff2_layers.c.before-aircam2. gcc clean.
+Step 2g RESULT (air2.log, 2360 airship fields): user: jumping GONE, start/stop "felt great"; the hovercraft still slid
+       on the first pass, not after landing + take-off. Log: while the airship moves, the hovercraft (slot 125) is in
+       its own moving group (projected, correct); when it stops, the hovercraft and the airship share the "no move"
+       group 1 whose centre (~127,118) counts as the airship -> not projected -> slides with the settling view.
+Step 2h: GroupSprites on airship fields: every visible sprite off the screen centre (|x+8-128| > 28 or y+8 outside
+       72..160) gets a group of its OWN (s_grp_air, never merged by GroupFor), placed by AirProject in Submit; the
+       airship/shadow in the middle keep the normal grouping and are never shifted. MAX_GROUPS 12 (overflow ->
+       group 0). Backup /tmp/ff2_layers.c.before-airslots. gcc clean.
+Step 2h RESULT (air3.log, 3034 fields): hovercraft still slid. Log: parked right next to where the airship stops, the
+       hovercraft (slot 125 at ~108,125) is INSIDE the centre box -> taken for the player's airship (group 1).
+Step 2i: s_slot_player[slot]: on airship fields where the view moved, a slot that stayed put (dx 0, dy <= 1) = the
+       player's airship (1), one that moved >= 2 px = on the map (0); not visible / not airship = unknown (-1);
+       the centre box decides only while unknown. Map sprites (not player) get their own projected group.
+       Backup /tmp/ff2_layers.c.before-airplayer. gcc clean.
+Step 2i RESULT (run-air8.log): user "it's fixed, it looks great" - the hovercraft stays on its spot. AIRSHIP SMOOTHING
+       WORKS (per-picture Mode 7 + air camera + map sprites by projection). Still open: the start/stop flash over
+       dense trees (native-resolution airship pictures move in 4-output-px hops at low speed) -> draw the airship
+       view at output resolution (GPU) next.
