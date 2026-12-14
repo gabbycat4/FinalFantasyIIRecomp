@@ -332,6 +332,63 @@ static int BgRow(const Ff2Field *f, int y, int bg, unsigned my, unsigned mx, int
     return any;
 }
 
+/* FF2 (Dec 14, Kaipo/Toroia water): colour math with the SUB SCREEN. Towns keep CGWSEL $02 (sub screen),
+ * CGADSUB $43 (add, halve, BG1 + BG2), TS $11 (BG1 + OBJ): the rippling water layer BG2 is shown half
+ * and half with BG1 under it (BG1 against itself = unchanged). Supported: sub-screen BGs = BG1 only
+ * (OBJ on the sub screen allowed), math on BG1/BG2, add or subtract, halved or not. Baked into the
+ * BG texels at the field's own position (BG1 is built first): BG2 texel = math(BG2, BG1 under it), or
+ * + fixed colour without halving where BG1 is transparent (the engine: a backdrop sub pixel is the
+ * fixed colour and is not halved). A sprite on the sub screen under the water is not in the bake:
+ * the self-check then fails that field (plain picture) - rare. */
+static int SubMathOk(const Ff2Field *f, int y)
+{
+    /* BG1's own math must be "add, halve" against itself (= unchanged, nothing to bake): its trailing
+     * edges are copied from the previous field after building, so a non-identity bake would apply twice. */
+    if ((CGADSUB(y) & 1) && (CGADSUB(y) & 0xc0) != 0x40) return 0;
+    return (TS(y) & 0x0f) == 0x01 && !(CGADSUB(y) & 0x3c) && ((CGWSEL(y) >> 4) & 3) != 3;
+}
+static int SubMathOn(const Ff2Field *f, int y, int bg)
+{
+    return (CGWSEL(y) & 2) && (CGADSUB(y) & (1 << bg)) && ((CGWSEL(y) >> 4) & 3) != 3 && !(INIDISP(y) & 0x80);
+}
+static uint16_t SubMath(unsigned cga, unsigned a, unsigned b, int half)
+{
+    unsigned out = 0;
+    for (int sh = 0; sh < 15; sh += 5) {
+        int x = (int)((a >> sh) & 31), z = (int)((b >> sh) & 31), v;
+        if (cga & 0x80) { v = x - z; if (v < 0) v = 0; }
+        else v = x + z;
+        if (half) v >>= 1;
+        if (v > 31) v = 31;
+        out |= (unsigned)v << sh;
+    }
+    return (uint16_t)(out | 0x8000);
+}
+static unsigned long long s_submath_fields;
+static uint16_t s_bgraw[LH][LW];   /* BG2 colours before the bake (for WadeBake) */
+static unsigned long long s_wade_px, s_wade_fields;
+static void SubBake(const Ff2Field *f, int bg)
+{
+    int on = 0;
+    for (int y = 0; y < NL && !on; y++) on = SubMathOn(f, y, bg);
+    if (!on) return;
+    if (bg == 1) ++s_submath_fields;
+    for (int ly = 0; ly < LH; ly++) {
+        const int sy = ly - MARGIN;
+        const int y = sy < 0 ? 0 : sy >= NL ? NL - 1 : sy;
+        if (!SubMathOn(f, y, bg)) continue;
+        const unsigned cga = CGADSUB(y), fix = FIXCOL(y) & 0x7fff;
+        for (int lx = 0; lx < LW; lx++) {
+            uint16_t *t = s_bg[bg][ly][lx];
+            if (!(t[0] & 0x8000)) continue;
+            if (bg == 1) s_bgraw[ly][lx] = t[0];
+            const uint16_t *u = s_bg[0][ly][lx];       /* BG1 = the sub screen (bg 0: itself) */
+            if (u[0] & 0x8000) t[0] = SubMath(cga, t[0] & 0x7fff, u[0] & 0x7fff, (cga & 0x40) != 0);
+            else t[0] = SubMath(cga, t[0] & 0x7fff, fix, 0);
+        }
+    }
+}
+
 static void BuildBg(const Ff2Field *f, int bg)
 {
     memset(s_bg[bg], 0, sizeof s_bg[bg]);
@@ -349,6 +406,8 @@ static void BuildBg(const Ff2Field *f, int bg)
          * mixes texels made with different math */
         if (BgMathOn(f, y0, bg))
             s_cur.key[bg] |= 1u << 13 | (uint32_t)((CGADSUB(y0) >> 6) & 3) << 14 | (uint32_t)(FIXCOL(y0) & 0x7fff) << 16;
+        if (SubMathOn(f, y0, bg))
+            s_cur.key[bg] |= 1u << 31 | 1u << 13 | (uint32_t)((CGADSUB(y0) >> 6) & 3) << 14 | (uint32_t)(FIXCOL(y0) & 0x7fff) << 16;
         /* Dec 10 (jump4): the map wraps at its own size (256/512 px, x2 with 16x16 tiles), and
          * FFMQ keeps its scroll registers inside it: walking right goes 511 -> 0 (a "move" of
          * -511), walking down 255 -> 0. Moves were wrapped at 1024, so each wrap looked like a
@@ -373,6 +432,9 @@ static void BuildBg(const Ff2Field *f, int bg)
             any |= BgRow(f, y, bg, (unsigned)(sy + 1 + VS(y, bg)), (unsigned)HS(y, bg), 256, &s_bg[bg][ly][MARGIN]);
         }
     }
+    /* FF2: sub-screen math baked here, before the trailing edges are copied (those are already baked).
+     * BG1 against itself is add+halve = unchanged (SubMathOk), so only BG2 (and BG3) are baked. */
+    if (bg != 0) SubBake(f, bg);
     /* Dec 10 (user's phone video: a thin wrong strip at the top edge walking down, at the
      * left edge walking right): the eased camera trails up to 12 px, so the TRAILING edge
      * shows map just outside the real screen. FFMQ streams new rows/columns into the map
@@ -558,6 +620,43 @@ static unsigned ObjMath(const Ff2Field *f, int sy, int sx, unsigned col)
 }
 
 /* what: 1 = the self-check sprite layer (s_obj), 2 = the glide groups (s_grp) */
+/* FF2 (Dec 14, Toroia: walking off the bridge into the water, 385 WRONG fields at the hero): a wading
+ * sprite is BEHIND the water layer on the main screen (main pixel = BG2 with math) and in front of BG1
+ * on the sub screen, so the game shows (water + hero) / 2 over his legs. That pixel moves with the
+ * sprite, so it goes into the SPRITE's texel (its colour = the math result, its depth just above the
+ * water layer), not into BG2's bake. Main thread, after BuildObj; only for lines with sub-screen math. */
+static void WadeBake(const Ff2Field *f)
+{
+    unsigned long long n = 0;
+    for (int sy = 0; sy < NL; sy++) {
+        if ((INIDISP(sy) & 0x80) || !(CGWSEL(sy) & 2) || !(TS(sy) & 0x10)) continue;
+        if (!SubMathOn(f, sy, 0) && !SubMathOn(f, sy, 1)) continue;
+        const unsigned cga = CGADSUB(sy);
+        for (int sx = 0; sx < 256; sx++) {
+            uint16_t *o = s_obj[sy + MARGIN][sx + MARGIN];
+            if (!(o[0] & 0x8000)) continue;
+            unsigned z = 0; int top = -1;
+            for (int bg = 0; bg < 3; bg++) {
+                const uint16_t *t = s_bg[bg][sy + MARGIN][sx + MARGIN];
+                if ((t[0] & 0x8000) && t[1] > z) { z = t[1]; top = bg; }
+            }
+            if (top < 0 || top > 1 || (((unsigned)(o[1] & 0xf000) | 0xffe) > z)) continue;  /* OBJ on top */
+            if (!SubMathOn(f, sy, top)) continue;
+            const uint16_t *u = s_bg[0][sy + MARGIN][sx + MARGIN];            /* sub screen: BG1, OBJ */
+            if ((u[0] & 0x8000) && !(((unsigned)(o[1] & 0xf000) | 0xffe) > u[1])) continue; /* BG1 wins */
+            const uint16_t raw = top == 1 ? s_bgraw[sy + MARGIN][sx + MARGIN]
+                                          : s_bg[0][sy + MARGIN][sx + MARGIN][0];
+            const uint16_t c = SubMath(cga, raw & 0x7fff, o[0] & 0x7fff, (cga & 0x40) != 0);
+            const uint16_t d = (uint16_t)(((z & 0xf000) + 0x1000) | (o[1] & 0x0fff));
+            o[0] = c; o[1] = d;
+            Texel *g = &s_grp[s_slot_group[(o[1] & 0x7f)]][sy + MARGIN][sx + MARGIN];
+            (*g)[0] = c; (*g)[1] = d;
+            n++;
+        }
+    }
+    if (n) { s_wade_px += n; s_wade_fields++; }
+}
+
 static void BuildObj(const Ff2Field *f, int what)
 {
     static const uint8_t sizes[8][2] = {{8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{16,32},{16,32}};
@@ -629,6 +728,67 @@ static void BuildObj(const Ff2Field *f, int what)
     }
 }
 
+/* FF2 (Dec 14): main-screen windows. The engine's rule per layer L (0..3 BG1-4, 4 OBJ, 5 colour):
+ * W12SEL/W34SEL/WOBJSEL nibble L of the packed windowsel (bit 1 W1 on, bit 0 W1 invert, bit 3 W2 on,
+ * bit 2 W2 invert), logic = WBGLOG/WOBJLOG bits 2L..2L+1 when both windows are on. 1 = inside. */
+static void WindowRow(const Ff2Field *f, int y, int layer, uint8_t in[256])
+{
+    const uint32_t wsel = (uint32_t)R(y)[46] | (uint32_t)R(y)[47] << 8 | (uint32_t)R(y)[48] << 16 |
+                          (uint32_t)R(y)[49] << 24;
+    const unsigned fl = (wsel >> (4 * layer)) & 15, logic = (g16(&R(y)[54]) >> (2 * layer)) & 3;
+    const int w1l = R(y)[50], w1r = R(y)[51], w2l = R(y)[52], w2r = R(y)[53];
+    const int e1 = (fl & 2) && w1l <= w1r, e2 = (fl & 8) && w2l <= w2r;
+    for (int x = 0; x < 256; x++) {
+        int in1 = e1 && x >= w1l && x <= w1r, in2 = e2 && x >= w2l && x <= w2r;
+        if ((fl & 3) == 3) in1 = !in1;
+        if ((fl & 12) == 12) in2 = !in2;
+        int v;
+        if ((fl & 10) == 10) v = logic == 0 ? (in1 | in2) : logic == 1 ? (in1 & in2) : logic == 2 ? (in1 ^ in2) : !(in1 ^ in2);
+        else v = in1 | in2;
+        in[x] = (uint8_t)v;
+    }
+}
+
+/* FF2 (Dec 14): its map screens keep TMW $17 with W1 = 1..254 inverted on BG1/BG2/OBJ (the outermost
+ * column each side hidden; BG3 is in TMW but has no window enabled, so the text layer still shows
+ * there), battles W1 = 8..248 inverted (8 px each side). The columns where any shown layer is
+ * hidden by a window are NARROW edge strips: they become screen-fixed overlay pixels copied from
+ * the game's own picture (EdgeOverlay) - exact by construction; the scene layers glide under
+ * them. Up to 32 such columns per line; more (a window used as an effect) is still refused. */
+#define EDGE_MAX_COLS 32
+static int EdgeColumns(const Ff2Field *f, int y, uint8_t hid[256])
+{
+    const int shown = TM(y) & 0x17;
+    memset(hid, 0, 256);
+    uint8_t in[256];
+    for (int l = 0; l < 5; l++) {
+        if (l == 3 || !(shown & TMW(y) & (1 << l))) continue;
+        WindowRow(f, y, l, in);
+        for (int x = 0; x < 256; x++) hid[x] |= in[x];
+    }
+    int n = 0;
+    for (int x = 0; x < 256; x++) n += hid[x];
+    return n;
+}
+
+static int EdgeWindowOk(const Ff2Field *f, int y)
+{
+    uint8_t hid[256];
+    return f->pic && EdgeColumns(f, y, hid) <= EDGE_MAX_COLS;
+}
+
+static void EdgeOverlay(const Ff2Field *f, int y)
+{
+    uint8_t hid[256];
+    if (!f->pic || !EdgeColumns(f, y, hid)) return;
+    const uint8_t *row = f->pic + (size_t)y * f->pitch;
+    for (int x = 0; x < 256; x++)
+        if (hid[x] && !(s_overlay[y][x] >> 31)) {
+            const uint8_t *q = row + (size_t)x * 4;
+            s_overlay[y][x] = 0xff000000u | (uint32_t)q[2] << 16 | (uint32_t)q[1] << 8 | q[0];
+        }
+}
+
 static int Refuse(const Ff2Field *f)
 {
     if (!f->visible_lines) return 0;
@@ -639,7 +799,7 @@ static int Refuse(const Ff2Field *f)
         /* FF2 (Dec 14): its fields keep MOSAIC = $03 (BG1+BG2 enabled, size 1 = no effect);
          * only a real mosaic (size > 1 on an enabled layer) is refused. */
         if ((MOSAIC(y) & 0xf) && (MOSAIC(y) >> 4)) return 2;
-        if (TMW(y)) return 3;
+        if (TMW(y) && !EdgeWindowOk(f, y)) return 3;
         /* Dec 10 (Bone Dungeon B1: wading in the water = translucent sprites, CGADSUB $50 with
          * BG2 on the sub screen; 518 refused fields in that room, each a plain picture without
          * glide or soft camera = the stutter at the bridge). Supported: colour math on SPRITES
@@ -652,7 +812,7 @@ static int Refuse(const Ff2Field *f)
          * math only inside/outside a window. */
         if (CGADSUB(y) & 0x2f) {
             if (CGADSUB(y) & 0x28) return 4;
-            if (CGWSEL(y) & 2) return 4;
+            if ((CGWSEL(y) & 2) && !SubMathOk(f, y)) return 4;
             const int prevent = (CGWSEL(y) >> 4) & 3;
             if (prevent == 1 || prevent == 2) return 4;
         }
@@ -753,6 +913,8 @@ static void Report(void)
                 s_steady_fields, s_rhythm_slots, s_trail_copies);
     if (s_calm_shake > 0)
         fprintf(stderr, "[ff2_layers] calm shake: %u battle background shake moves not shown\n", s_shake_moves);
+    fprintf(stderr, "[ff2_layers] sub-screen colour math (town water) baked into BG2: %llu fields; wading sprites: %llu pixels in %llu fields\n",
+            s_submath_fields, s_wade_px, s_wade_fields);
     if (s_helper_ok > 0)
         fprintf(stderr, "[ff2_layers] helper thread: %llu fields adopted, %llu waited > 0.5 ms, longest wait %.3f ms\n",
                 s_waits, s_waited_late, 1000.0 * s_wait_max);
@@ -982,7 +1144,7 @@ static void BuildField(const Ff2Field *f)
     }
     ++s_fieldno;
     s_bg_used = 0;
-    for (int bg = 0; bg < 3; bg++) BuildBg(f, bg);
+    for (int bg = 0; bg < 3; bg++) BuildBg(f, bg);   /* FF2: BG1 first - BG2's sub-screen bake reads it */
     for (int bg = 0; bg < 3; bg++) {
         s_bg_dx[bg] = s_bg_dy[bg] = 0;
         if (!s_glide || !s_prev.ok || !s_cur.rigid[bg] || !s_prev.rigid[bg] || s_cur.key[bg] != s_prev.key[bg]) continue;
@@ -1024,6 +1186,7 @@ static void BuildField(const Ff2Field *f)
     } else {
         GroupSprites(f);
         BuildObj(f, 3);
+        WadeBake(f);   /* FF2: wading sprites under the town water */
     }
     s_saved_ok = 0;
     if (s_sdelay) {
@@ -1038,6 +1201,7 @@ static void BuildField(const Ff2Field *f)
         const uint32_t v = (INIDISP(y) & 0x80) ? 0xff000000u : 0;
         for (int x = 0; x < 256; x++) s_overlay[y][x] = v;
         if (!v && (CGWSEL(y) & 0xc0)) ClipOverlay(f, y);
+        if (!v && (TMW(y) & TM(y) & 0x17)) EdgeOverlay(f, y);
     }
     ++s_built;
     const double t1 = Now();

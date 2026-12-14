@@ -149,3 +149,43 @@ Step 1 RESULT (run-layers1.log, glide1.csv, 14830 fields: Toroia town + castle, 
        refused any enabled mosaic bit. The "blur flash" = the untreated LED start/stop.
 Step 1b: Refuse() rule 2 only for a real mosaic: (MOSAIC & $0F) && (MOSAIC >> 4). Self-check still guards.
        Backup /tmp/ff2_layers.c.before-mosaic1. gcc clean.
+Step 1b RESULT (run-layers2.log, glide2.csv, 16254 fields, FF2_STILL_SOFT=40): user "still a blur when I stop and
+       start, like 60 fps / the four pictures not connecting" -> correct: built 0 again. refused: windows 11195,
+       not mode 1 3747, forced blank 857, mosaic 455 (real mosaics now). 0 audio gaps.
+       Windows (dump1/dump2): fields + world map TMW $17, windowsel $00F30033 = BG1/BG2/BG3/OBJ W1 enabled +
+       inverted, W1 = 1..254 (the outermost column each side hidden), colour window W1+W2 inverted (no clip:
+       CGWSEL bits 6-7 = 0); battles TMW $1F, W1 = 8..248 inverted (8 px each side); logic 0.
+Step 1c: ff2_layers.c WindowRow() (the engine's per-layer window rule), EdgeWindowOk(): a line with main-screen
+       windows is buildable when every shown layer (TM & $17) is windowed with the SAME mask and the backdrop
+       has no colour math; EdgeOverlay(): those columns = backdrop colour (CGRAM 0 through the LUT) in the
+       screen-fixed overlay (after the clip-to-black overlay, which wins). Refuse rule 3 otherwise.
+       Backup /tmp/ff2_layers.c.before-windows. gcc clean.
+Step 1c RESULT (run-layers3.log, 3256 fields): built 190 (title/early frames only), refused windows 2307 -> still
+       no smoothing in town (user: "still seems similar"). Why: windowsel $00F30033 = BG1/BG2/OBJ W1 on+invert,
+       BG3 nibble 0 (in TMW but no window enabled: the text layer still shows in the edge columns) -> masks differ.
+Step 1d: EdgeColumns() = columns where ANY shown, windowed layer is hidden; buildable when <= 32 per line (fields 2,
+       battles ~15); EdgeOverlay() copies the game's own picture pixels there into the screen-fixed overlay (exact
+       by construction; scene layers glide under the 1-px / 8-px edge strips). Backup
+       /tmp/ff2_layers.c.before-windows2. gcc clean.
+Step 1d RESULT (run-layers4.log, glide4.csv, 2835 fields): built 1555 = ALL title/load screens (scroll 0,0, camera 0);
+       Toroia town refused "colour math" 535 -> still no smoothing in town (user: "feels the same"). 1 audio gap.
+       Picture of Kaipo (dump1 f001470): the translucent BG2 = the WATER ripple layer over BG1's water (drifts
+       1 px / 8 fields); math = CGWSEL $02, CGADSUB $43, TS $11.
+Step 1e: SUB-SCREEN COLOUR MATH supported (ff2_layers.c SubMathOk/SubMathOn/SubBake): sub-screen BGs = BG1 only
+       (OBJ allowed), math on BG1/BG2 (BG1 only as add+halve = unchanged), add/subtract, halve; baked into BG2's
+       texels at the field position from this field's BG1 (BuildBg order 0,1,2), before the trailing-edge copy;
+       a transparent BG1 = + fixed colour, not halved (engine ppu.c rule). BG key bit 31 for sub math. Sprites
+       under the water on the sub screen are not baked (self-check fails such a field = plain picture). Exit
+       line "sub-screen colour math (town water) baked into BG2: N fields". Backup
+       /tmp/ff2_layers.c.before-submath. gcc clean.
+Step 1e RESULT (run-layers5.log, glide5.csv, 7480 fields, Toroia): user "the best, pretty decent". built 6868, exact
+       6483, WRONG 385, refused 612 (not mode 1 300, forced blank 282, mosaic 30); glide 6360 moving fields,
+       25274 in-between pictures; steady camera 6345 fields off the real camera; rhythm glide 2481 steps; town
+       water baked 6753 fields; 0 audio gaps. WRONG runs (6772-6791 ...) all start at 113,117 = the hero:
+       walking off the bridge INTO the water (user saw a stutter there, like FFMQ's Bone Dungeon wading).
+       Cause: the wading hero is behind BG2 (water) on the main screen and in front of BG1 on the sub screen ->
+       the game shows (water + hero)/2 over his legs; the BG2 bake used BG1 there.
+Step 1f: WadeBake() after BuildObj (non-delay path): where the main top is a math BG (BG1/BG2) over a hidden sprite
+       and the sub-screen top is that sprite, the SPRITE texel (s_obj + its group) gets the math result (raw
+       BG2 colour from s_bgraw, saved in SubBake) and a depth one level above that BG -> it moves with the hero.
+       Exit line adds "wading sprites: N pixels in M fields". Backup /tmp/ff2_layers.c.before-wade. gcc clean.
