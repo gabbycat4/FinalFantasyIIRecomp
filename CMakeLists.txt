@@ -46,6 +46,7 @@ add_executable(FinalFantasyIISNESRecomp
     src/ff2_ppudump.c
     src/ff2_screen.c
     src/ff2_affinity.c
+    src/ff2_layers.c
 )
 
 # ROM identity. rom_identity.txt is the one place the digests live: the build

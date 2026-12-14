@@ -116,3 +116,29 @@ Dec 14 USER: old save (FF2ToroiaSave/: SRM of "Final Fantasy II (USA) (Rev 1)" =
        saves/backups/save-Kaipo-2026-12-14.srm (+ save-before-Kaipo-2026-12-14.srm = the old .bak).
        FF2ToroiaSave/ + .zip in .gitignore. CAUTION: save state slot 0 is from Kaipo (F1 would load it and
        its battery save).
+
+Dec 14 PHASE 2 Step 3 RESULT (Toroia save; run-airship.log 86 s, dump2 353 dumps every 15 fields, motion3.bin
+       5158 fields; user: airship take-off, flew every direction, landed, took off again, landed, one battle;
+       no Rydia = no summon yet). 0 audio gaps.
+       AIRSHIP = Mode 7 on ALL 224 lines (no sky band, no other mode on any line), TM $11, no colour math.
+       Perspective = one matrix PER LINE by HDMA (97 different per field): pure scale, B = C = 0 (NO rotation),
+       A = D from 768 (line 1, far) to 384 (line 224, near); centre X,Y = scroll + (120,120).
+       Take-off: the scale ramps over ~60 fields (1 -> 7 -> 19 -> 31 -> 43 -> 97 matrices), landing the reverse.
+       Flying: the plane scrolls 8 px EVERY field (motion3: (0,+-8)/(+-8,0) 1941 fields, flight runs of
+       100+ fields at exactly 8), start and stop instant (0 -> 8 -> 0). On screen that is 8 x 256/A =
+       2.7 px/field at the top .. 5.3 px/field at the bottom. Walking on the world map: 1 px (1/0 moves).
+       => Airship smoothing = in-between pictures at fractional scroll (+ the SAME per-line matrices) through
+       the engine's HD Mode 7 renderer, or a Mode 7 layer on the GPU; even motion already, a soft camera
+       would ease the 0 -> 8 start/stop. Take-off/landing = matrix interpolation between fields.
+       Widescreen: wider view samples more of the plane; at line 1 (scale 3x) a 400-px view covers 1200 px
+       of plane -> beyond the streamed +-424 px around the view? CHECK before promising airship widescreen.
+       Summons: still to measure (need Rydia in the party).
+
+Dec 14 PHASE 4 (GPU layers + self-check)
+Step 1: src/ff2_layers.c/.h = FFMQ's ffmq_layers.c unchanged (FFMQ_ -> FF2_, 1342 lines): mode 1 builder with
+       the every-field self-check, glide, soft camera (ease 2 default), rhythm glide, BG flow, calm shake
+       (battle = TM bit 3: FF2 battles TM $1F, fields $17, world map $11 - fits by luck), BG math against
+       the fixed colour, clip-to-black overlay, still softening (FF2_STILL_SOFT, default 0). Mode 7 and
+       sub-screen colour math (Kaipo) are refused for now. game_rtl.c: WaitIdle + AfterField(capture);
+       main.c draw_frame/draw_inbetween. gcc -fsyntax-only -Wall -Wextra clean (engine -Wcomment only).
+       Backups /tmp/ff2-*.before4.

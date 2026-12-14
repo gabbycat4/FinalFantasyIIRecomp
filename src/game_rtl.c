@@ -35,7 +35,8 @@
 #include "game_rtl.h"
 
 #include "beam_frame_driver.h"
-#include "ff2_ppudump.h"   /* FF2_PPUDUMP field dumps (Phase 2 measuring) */
+#include "ff2_ppudump.h"   /* field capture + FF2_PPUDUMP dumps */
+#include "ff2_layers.h"    /* Phase 4: the field as GPU layers */
 
 void GameRunOneFrame(void)
 {
@@ -44,8 +45,10 @@ void GameRunOneFrame(void)
 
 void GameDrawPpuFrame(void)
 {
-    /* = snes_beam_frame_driver_draw_ppu_frame(), + FF2_PPUDUMP dumps when set. */
-    (void)Ff2PpuDump_DrawFrame(0);
+    /* = snes_beam_frame_driver_draw_ppu_frame(), + the field capture for the GPU layers
+     * (above 60 pictures/s) and FF2_PPUDUMP dumps. */
+    Ff2Layers_WaitIdle();    /* the layer builder may still read the previous capture */
+    Ff2Layers_AfterField(Ff2PpuDump_DrawFrame(Ff2Layers_Wanted()));
 }
 
 void GameSessionReset(void)

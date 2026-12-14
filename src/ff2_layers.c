@@ -1,0 +1,1342 @@
+/*
+ * Final Fantasy II -- Phase 4: the field as GPU layers.
+ *
+ * A general SNES picture -> layers builder for BG mode 1 (everything FFMQ shows outside the
+ * Mode 7 title): from the captured field (ff2_ppudump.c: the registers of every drawn line,
+ * the memories as on the last visible line) it builds
+ *   - a backdrop layer (CGRAM 0, depth 0),
+ *   - BG1..BG3 as scene layers, texels {SNES colour | 0x8000, depth << 12 | 0xfff} with the
+ *     mode 1 priority order (incl. the BG3-on-top bit). RIGID (world-aligned, 16 px margin
+ *     for what motion reveals) when the layer's scroll and on/off are the same on every
+ *     visible line; else SCREEN-FIXED, each line with its own registers (BG3 HUD/text);
+ *   - one sprite layer {colour, objlevel << 12 | OAM slot}, built like the engine's PPU
+ *     (32 sprites / 34 slivers per line unless NoSpriteLimits, backwards fetch, rotation);
+ *   - an overlay with the forced-blank lines (black).
+ * The presenter (engine fork opengl.c, snesrecomp_gpu_layers_*) composes them on the
+ * graphics card at the field's own position (in-between positions come in Phase 5).
+ *
+ * SELF-CHECK, every built field: the layers composed on the CPU with the presenter's rules
+ * and converted like the engine (ppu_brightness_level) must equal the field's real picture
+ * pixel for pixel; otherwise that field shows the plain picture. Offline, Dec 9: 160 of 160
+ * buildable fields of a 2-3 minute session were exact (tools/layers/ff2_layers_check.c).
+ * Refused (plain picture): not mode 1, mosaic, windows, colour math with layer bits, colour
+ * window clipping to black, interlace/overscan, brightness/palette/OAM/VRAM changing during
+ * the visible lines.
+ *
+ * Active when FF2_PPS > 60, and in TV mode (one picture per field; Dec 13) unless
+ * FF2_TV_LAYERS=0 (FF2_LAYERS=0 turns it off everywhere). Everything runs on the main
+ * thread: built after the field is drawn (guest idle), submitted by the draw hooks.
+ */
+#include "ff2_layers.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <math.h>
+#include <pthread.h>
+#include <semaphore.h>
+
+#include "opengl.h"          /* engine fork: SnesGpuLayer, snesrecomp_gpu_layers_* */
+#include "ff2_screen.h"
+
+#define NL FF2_FIELD_LINES
+#define MARGIN 16
+#define LW (256 + 2 * MARGIN)
+#define LH (NL + 2 * MARGIN)
+
+typedef uint16_t Texel[2];
+static unsigned long long s_lut_version, s_version;
+
+static int s_valid;                 /* this field's layers passed the self-check */
+
+/* Phase 5 glide: in-between positions. Each picture of a field shows the step from the
+ * previous built field to this one at t = alpha + fields/pictures (240: 0.25, 0.5, 0.75, 1);
+ * t = 1 is the field's own (self-checked) picture. Rigid BGs move by their own scroll change,
+ * sprites in groups by their own OAM move (map objects with the camera, the hero and the HUD
+ * not at all). Moves over 8 px (cuts, wraps) and fields after a refused one do not glide.
+ * FF2_GLIDE=0 turns it off. */
+#define MAX_GROUPS 12
+#define GLIDE_MAX 8
+/* Dec 10 (glide-jump2): building on the main thread between the field's join and its first
+ * picture made that picture late (build + check 1.9 ms median, 3.6 ms p99, 5.2 max; fields
+ * over ~3.7 ms lost a picture: the jump "stutter every ~10 s"). Now a HELPER THREAD builds
+ * and self-checks each field into one of two BANKS while the main thread keeps presenting.
+ * The field's first picture (t = 0) is the previous bank at its own final position (t = 1);
+ * the next pictures (t = 0.25, 0.5, 0.75) wait for the helper (normally done long before).
+ * One picture (4 ms at 240) more latency, the same positions. */
+typedef struct {
+    Texel bg[3][LH][LW], obj[LH][LW], grp[MAX_GROUPS][LH][LW], backdrop[NL][256];
+    uint32_t overlay[NL][256], lut[32768];
+    int lut_bright;
+    unsigned long long lut_version;
+} Bank;
+static Bank s_bank[2];
+static Texel (*s_bg)[LH][LW] = s_bank[0].bg, (*s_obj)[LW] = s_bank[0].obj,
+             (*s_grp)[LH][LW] = s_bank[0].grp, (*s_backdrop)[256] = s_bank[0].backdrop;
+static uint32_t (*s_overlay)[256] = s_bank[0].overlay, *s_lut = s_bank[0].lut;
+static Bank *s_build;               /* the bank the helper builds into */
+static Bank *s_prevbank;            /* the previous field's bank (read-only while building) */
+static unsigned long long s_trail_copies;
+static int s_helper_ok = -1;
+static unsigned long long s_waits, s_waited_late;
+static double s_wait_max;
+static int s_grp_dx[MAX_GROUPS], s_grp_dy[MAX_GROUPS], s_ngrp;
+/* Dec 10, Phase 5 step 2 (motion4 measurements):
+ * STEADY CAMERA (FF2_STEADY_CAMERA=0 = off): the shown camera e trails the real camera c
+ * (BG1's rigid scroll) by up to 1 px (built up at 1/8 of each move, released on a field
+ * without a move; see UpdateCamera). A jump series moves 32 px in 33 fields (one field with no move as
+ * each jump starts): shown, it moves 32/33 px every field. Walking (exactly 1 px/field) is
+ * shown 1 px behind; a stop catches up within a field or two. Every world thing (rigid BGs
+ * that move with BG1, all sprites except the still HUD at y >= 176) shifts by e - c.
+ * RHYTHM GLIDE (FF2_RHYTHM_GLIDE=0 = off): an object that steps every P fields (P = 2..4,
+ * learned per OAM slot from its world moves) has each step spread over P fields instead of
+ * one: 4 px every 3rd field -> 1.33 px every field. The shown position trails by up to one
+ * step (residual L, |L| <= 8 px, drained at |step| / P per field). */
+static int s_steady = -1, s_rhythm = -1;
+static int s_grp_hud[MAX_GROUPS];
+static float s_grp_lp[MAX_GROUPS][2], s_grp_lc[MAX_GROUPS][2];
+static float s_cam_lag_prev[2], s_cam_lag_cur[2];   /* shown - real camera, previous / this field */
+static int s_cam_valid, s_cam_dc[2], s_cam_last[2];
+static float s_cam_v[2];          /* EASED camera: shown camera speed (px/field) */
+static int s_ease = -1;            /* FF2_CAMERA_EASE 0/1/2 */
+static int s_bg_cam[3];                             /* rigid BG moves with the camera */
+/* Dec 10 (user: the river water "flickers"; motion1/2: the water BG2 flows by itself 1 px every
+ * 4 fields vertically and every 8 horizontally, while glide spread each 1 px over ONE field and
+ * then held 3 or 7 - a step/hold rhythm on a fine pattern). BG FLOW: per rigid BG, its own move
+ * (scroll move minus the camera move if it follows the camera) gets the same rhythm treatment
+ * as sprites: the same gap twice (2-8 fields) -> spread over the gap (residual R = shown -
+ * real scroll). FOLLOW: whether a BG moves with the camera is decided on fields where the
+ * camera moves (same move = follows, no move = fixed) and kept; v1 used "same move this field",
+ * so a flowing water BG lost the soft camera's lag (drifted against the land by up to 8 px). */
+static int s_bg_follow[3] = {1, 1, 1};
+static int s_nocam;                 /* FFMQ battle screen (TM bit 3): no camera, BG1 moves on its own */
+static float s_bg_rp[3][2], s_bg_rc[3][2], s_bg_ds[3][2];
+static int s_bg_last[3][2], s_bg_gap[3][2], s_bg_p[3][2], s_bg_still_n[3];
+/* Dec 11 CALM SHAKE (user: the Land Worm's Quake shakes the whole screen, "very blurry", wants
+ * no shake). motion-worm: on battle screens the background BG2 jumps +5,+5 px for 4 fields and
+ * back for 4, ~120 fields per Quake (BG1 enemies and sprites stay). On a battle screen (no
+ * camera) a BG move of 2 px or more is a shake: it is cancelled into the residual (shown stays
+ * where it was) and the residual is HELD (not drained) while shaking; 12 fields after the
+ * last shake move any leftover drains normally. The field's own picture is still built and
+ * self-checked at the real scroll. FF2_CALM_SHAKE=0 = show the shake. */
+static int s_calm_shake = -1, s_bg_shake[3];
+static unsigned s_shake_moves;
+static float s_slot_l[128][2], s_slot_ds[128][2];
+static int s_slot_last[128], s_slot_p[128], s_slot_gap[128];
+static unsigned s_fieldno;
+/* diagnostics: how much a world-still sprite's SHOWN map position changed this field */
+static float s_slot_wpos[128][2];
+static int s_slot_wok[128];
+static float s_dbg_shift;
+static int s_dbg_n, s_dbg_slot;
+static unsigned long long s_steady_fields, s_rhythm_slots;
+static uint8_t s_slot_group[128];
+static int s_bg_dx[3], s_bg_dy[3];
+typedef struct { int ok; int rigid[3], hs[3], vs[3], ww[3], wh[3]; uint32_t key[3]; int x[128], y[128], vis[128]; } Positions;
+static Positions s_prev, s_cur;
+static int s_glide = -1;
+/* Dec 11 Comfort menu: re-read the live switches (camera, rhythm glide, calm shake, still
+ * softening) from their FF2_* variables. Main thread, guest frozen; the helper reads ints. */
+static int s_still_reload;
+void Ff2Layers_ComfortChanged(void)
+{
+    if (s_ease >= 0) {
+        const char *ce = getenv("FF2_CAMERA_EASE");
+        s_ease = ce && ce[0] >= '0' && ce[0] <= '2' ? ce[0] - '0' : 2;
+    }
+    if (s_rhythm >= 0) {
+        const char *rg = getenv("FF2_RHYTHM_GLIDE");
+        s_rhythm = s_glide > 0 && !(rg && rg[0] == '0');
+    }
+    if (s_calm_shake >= 0) {
+        const char *e = getenv("FF2_CALM_SHAKE");
+        s_calm_shake = e ? atoi(e) != 0 : 1;
+    }
+    s_still_reload = 1;
+}
+static unsigned long long s_glide_fields, s_glide_pictures, s_group_sum;
+static int s_any_blank;             /* overlay needed */
+static unsigned s_bg_used;          /* BG layers with any texel */
+static int s_scale;
+
+/* stats */
+static unsigned long long s_fields, s_built, s_exact, s_wrong, s_pictures, s_refused[12];
+static const char *const kRefuse[12] = {"forced blank", "not mode 1", "mosaic", "windows",
+    "colour math", "clip to black", "setini", "brightness changes", "palette changes",
+    "OAM changes", "VRAM changes", "other"};
+static int s_on = -1;
+/* FF2_LAYERS=gl: OpenGL presenter only (no layers); =nosubmit: build + self-check but never
+ * hand the layers to the presenter. For timing A/B tests. */
+static int s_mode_nosubmit;
+static double s_t_build, s_t_check, s_t_max;
+static double Now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static uint16_t g16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+#define R(y) (f->lines[y])
+#define INIDISP(y) (R(y)[0])
+#define OBSEL(y) (R(y)[1])
+#define BGMODE(y) (R(y)[2])
+#define MOSAIC(y) (R(y)[3])
+#define BGXSC(y, b) (R(y)[4 + (b)])
+#define BGTILE(y) g16(&R(y)[8])
+#define HS(y, b) g16(&R(y)[12 + 2 * (b)])
+#define VS(y, b) g16(&R(y)[20 + 2 * (b)])
+#define TM(y) (R(y)[56])
+#define TMW(y) (R(y)[58])
+#define CGADSUB(y) (R(y)[60])
+#define CGWSEL(y) (R(y)[61])
+#define TS(y) (R(y)[57])
+#define FIXCOL(y) g16(&R(y)[44])
+
+static uint8_t level(unsigned c, unsigned l)
+{
+    unsigned v = (2u * c * l + 15u) / 30u;
+    return (uint8_t)((v << 3) | (v >> 2));
+}
+
+static void UpdateLut(int bright)
+{
+    if (bright == s_build->lut_bright) return;
+    s_build->lut_bright = bright;
+    for (unsigned c = 0; c < 32768; c++)
+        s_lut[c] = 0xff000000u | (uint32_t)level(c & 31, (unsigned)bright) << 16 |
+                   (uint32_t)level((c >> 5) & 31, (unsigned)bright) << 8 | level((c >> 10) & 31, (unsigned)bright);
+    s_build->lut_version = ++s_lut_version;
+}
+
+/* Mode 1 depth levels (larger = in front). OBJ levels 2, 4, 7, 10. */
+static int BgDepth(int bg, int prio, int bg3top)
+{
+    if (bg == 2) return prio ? (bg3top ? 11 : 3) : 1;
+    if (bg == 1) return prio ? 8 : 5;
+    return prio ? 9 : 6;
+}
+static const int kObjDepth[4] = {2, 4, 7, 10};
+
+/* Rigid when scroll and on/off are the same on every visible line. */
+/* Rigid when scroll and on/off are the same on (nearly) every visible line. Dec 10 (battles:
+ * the enemy layer BG1 bobs by its VOFS, but drawn line 1 keeps VOFS 0 -> the whole layer was
+ * "screen-fixed": no glide at all, the Rocs stepped 1 px every 4 fields = the battle shake):
+ * the scroll of at least 7/8 of the visible lines is the layer's; the few other lines are
+ * built with their own registers at their screen rows (s_odd), exact at the field position. */
+static uint8_t s_odd[NL];
+static int Rigid(const Ff2Field *f, int bg, int *hs, int *vs)
+{
+    int first = -1, n = 0, ks = 0;
+    int kh[8], kv[8], kc[8];
+    for (int y = 0; y < NL; y++) {
+        if (INIDISP(y) & 0x80) continue;
+        if (first < 0) first = y;
+        if ((TM(y) ^ TM(first)) & (1 << bg)) return 0;
+        n++;
+        int k = 0;
+        while (k < ks && (kh[k] != HS(y, bg) || kv[k] != VS(y, bg))) k++;
+        if (k == ks) { if (ks == 8) return 0; kh[k] = HS(y, bg); kv[k] = VS(y, bg); kc[k] = 0; ks++; }
+        kc[k]++;
+    }
+    if (first < 0) return 0;
+    int best = 0;
+    for (int k = 1; k < ks; k++) if (kc[k] > kc[best]) best = k;
+    if (kc[best] * 8 < n * 7) return 0;
+    *hs = kh[best]; *vs = kv[best];
+    for (int y = 0; y < NL; y++)
+        s_odd[y] = !(INIDISP(y) & 0x80) && (HS(y, bg) != *hs || VS(y, bg) != *vs);
+    return 1;
+}
+
+/* BG colour math against the fixed colour, like the engine's PPU (ppu.c line compose, the
+ * !addSubscreen branch): add or subtract FIXCOL per channel, halved if CGADSUB bit 6, clamped.
+ * Only reached when Refuse() let the field through (CGWSEL bit 1 clear, no window rule). */
+static int BgMathOn(const Ff2Field *f, int y, int bg)
+{
+    return (CGADSUB(y) & (1 << bg)) && ((CGWSEL(y) >> 4) & 3) != 3 && !(CGWSEL(y) & 2);
+}
+static unsigned BgMath(const Ff2Field *f, int y, unsigned col)
+{
+    const unsigned cga = CGADSUB(y), c2 = FIXCOL(y) & 0x7fff;
+    unsigned out = 0;
+    for (int sh = 0; sh < 15; sh += 5) {
+        int a = (int)((col >> sh) & 31), b = (int)((c2 >> sh) & 31), v;
+        if (cga & 0x80) { v = a - b; if (v < 0) v = 0; }
+        else v = a + b;
+        if (cga & 0x40) v >>= 1;
+        if (v > 31) v = 31;
+        out |= (unsigned)v << sh;
+    }
+    return out;
+}
+
+/* BgMath for all 256 palette entries, cached per (field, CGADSUB, fixed colour): the cave
+ * dims BG2 on every line, so one table per field replaces a per-pixel calculation. */
+static const uint16_t *BgMathTable(const Ff2Field *f, int y)
+{
+    static uint16_t tab[256];
+    static const Ff2Field *kf;
+    static unsigned kframe = ~0u, kcga = ~0u, kfix = ~0u;
+    const unsigned cga = CGADSUB(y), fix = FIXCOL(y) & 0x7fff;
+    if (kf != f || kframe != f->frame || kcga != cga || kfix != fix) {
+        for (int i = 0; i < 256; i++) tab[i] = (uint16_t)(BgMath(f, y, f->cgram[i] & 0x7fff) | 0x8000);
+        kf = f; kframe = f->frame; kcga = cga; kfix = fix;
+    }
+    return tab;
+}
+
+/* One row of a BG, tile-wise like the PPU: one map entry and plane fetch per 8-pixel unit
+ * (Dec 9: per-pixel decoding cost 4.6 ms a field on the main thread and broke the 240
+ * rhythm; tile rows are ~3x faster and gave the same 160/160 exact fields offline). */
+static int BgRow(const Ff2Field *f, int y, int bg, unsigned my, unsigned mx, int n, Texel *out)
+{
+    const int bpp = bg == 2 ? 2 : 4;
+    const int big = (BGMODE(y) >> (4 + bg)) & 1;
+    const unsigned ts = big ? 16 : 8;
+    const unsigned wmask = (BGXSC(y, bg) & 1) ? 511 : 255, hmask = (BGXSC(y, bg) & 2) ? 511 : 255;
+    const unsigned W = big ? wmask * 2 + 1 : wmask, H = big ? hmask * 2 + 1 : hmask;
+    const unsigned base = (BGXSC(y, bg) & 0xfc) << 8;
+    const unsigned tadr = ((BGTILE(y) >> (bg * 4)) & 0xf) << 12;
+    const unsigned wide = BGXSC(y, bg) & 1;
+    const int bg3top = (BGMODE(y) & 8) != 0;
+    const unsigned myy = my & H, ty = myy / ts, pyin = myy % ts;
+    const uint16_t *mtab = BgMathOn(f, y, bg) ? BgMathTable(f, y) : 0;
+    const unsigned rowbase = base + ((ty & 32) ? (wide ? 0x800 : 0x400) : 0) + (ty & 31) * 32;
+    int i = 0, any = 0;
+    while (i < n) {
+        const unsigned mxx = mx & W, tx = mxx / ts, pxin = mxx % ts;
+        const unsigned e = f->vram[(rowbase + ((tx & 32) ? 0x400 : 0) + (tx & 31)) & 0x7fff];
+        const unsigned hflip = e & 0x4000;
+        const unsigned py = (e & 0x8000) ? ts - 1 - pyin : pyin;
+        const unsigned unit = pxin & ~7u;
+        unsigned ch = e & 0x3ff;
+        if (big) ch += ((hflip ? ts - 8 - unit : unit) >> 3) + ((py >> 3) << 4);
+        const unsigned a = (tadr + (ch & 0x3ff) * (unsigned)(bpp * 4) + (py & 7)) & 0x7fff;
+        const unsigned w0 = f->vram[a], w1 = bpp == 4 ? f->vram[(a + 8) & 0x7fff] : 0;
+        const unsigned pal = (e >> 10) & 7;
+        const uint16_t depth = (uint16_t)(BgDepth(bg, (e >> 13) & 1, bg3top) << 12 | 0xfff);
+        for (unsigned k = pxin & 7; k < 8 && i < n; k++, i++, mx++) {
+            const unsigned sh = hflip ? k : 7 - k;
+            int c = (int)(((w0 >> sh) & 1) | (((w0 >> (8 + sh)) & 1) << 1));
+            if (bpp == 4) c |= (int)((((w1 >> sh) & 1) << 2) | (((w1 >> (8 + sh)) & 1) << 3));
+            if (!c) continue;
+            const int ci = bpp == 4 ? (int)pal * 16 + c : (int)pal * 4 + c;
+            out[i][0] = (uint16_t)((f->cgram[ci] & 0x7fff) | 0x8000);
+            if (mtab) out[i][0] = mtab[ci];
+            out[i][1] = depth;
+            any = 1;
+        }
+    }
+    return any;
+}
+
+static void BuildBg(const Ff2Field *f, int bg)
+{
+    memset(s_bg[bg], 0, sizeof s_bg[bg]);
+    int hs = 0, vs = 0;
+    const int rigid = Rigid(f, bg, &hs, &vs);
+    int any = 0;
+    s_cur.rigid[bg] = rigid; s_cur.hs[bg] = hs; s_cur.vs[bg] = vs;
+    {
+        int y0 = 0;
+        while (y0 < NL - 1 && (INIDISP(y0) & 0x80)) y0++;
+        s_cur.key[bg] = (uint32_t)BGXSC(y0, bg) | (uint32_t)((BGTILE(y0) >> (bg * 4)) & 0xf) << 8 |
+                        (uint32_t)((BGMODE(y0) >> (4 + bg)) & 1) << 12;
+        /* the colour math baked into the texels is part of the key: a change (fade of the
+         * fixed colour, math switched on/off) starts a new chain, so no trailing edge or glide
+         * mixes texels made with different math */
+        if (BgMathOn(f, y0, bg))
+            s_cur.key[bg] |= 1u << 13 | (uint32_t)((CGADSUB(y0) >> 6) & 3) << 14 | (uint32_t)(FIXCOL(y0) & 0x7fff) << 16;
+        /* Dec 10 (jump4): the map wraps at its own size (256/512 px, x2 with 16x16 tiles), and
+         * FFMQ keeps its scroll registers inside it: walking right goes 511 -> 0 (a "move" of
+         * -511), walking down 255 -> 0. Moves were wrapped at 1024, so each wrap looked like a
+         * cut: no glide for that field and the steady camera reset (a 1 px jump) - the jump
+         * "stutter" every ~8.5 s of walking left/right (512 px at 60 px/s). */
+        const int big = (BGMODE(y0) >> (4 + bg)) & 1;
+        const int wmap = (BGXSC(y0, bg) & 1) ? 512 : 256, hmap = (BGXSC(y0, bg) & 2) ? 512 : 256;
+        s_cur.ww[bg] = big ? wmap * 2 : wmap;
+        s_cur.wh[bg] = big ? hmap * 2 : hmap;
+    }
+    for (int ly = 0; ly < LH; ly++) {
+        const int sy = ly - MARGIN;
+        const int y = sy < 0 ? 0 : sy >= NL ? NL - 1 : sy;
+        if (rigid) {
+            if (!(TM(y) & (1 << bg))) continue;             /* rigid and off everywhere */
+            if (sy >= 0 && sy < NL && s_odd[sy])            /* a line with its own scroll */
+                any |= BgRow(f, y, bg, (unsigned)(sy + 1 + VS(y, bg)), (unsigned)(HS(y, bg) - MARGIN), LW, &s_bg[bg][ly][0]);
+            else
+                any |= BgRow(f, y, bg, (unsigned)(sy + 1 + vs), (unsigned)(hs - MARGIN), LW, &s_bg[bg][ly][0]);
+        } else {
+            if (sy < 0 || sy >= NL || (INIDISP(y) & 0x80) || !(TM(y) & (1 << bg))) continue;
+            any |= BgRow(f, y, bg, (unsigned)(sy + 1 + VS(y, bg)), (unsigned)HS(y, bg), 256, &s_bg[bg][ly][MARGIN]);
+        }
+    }
+    /* Dec 10 (user's phone video: a thin wrong strip at the top edge walking down, at the
+     * left edge walking right): the eased camera trails up to 12 px, so the TRAILING edge
+     * shows map just outside the real screen. FFMQ streams new rows/columns into the map
+     * slots there (the map wraps: 256 px tall, 32 px more than the screen), so VRAM no longer
+     * holds what was there. Take the trailing margins from the previous field's texture
+     * (same world place: shifted by this field's move), where they were on screen or copied
+     * the same way; the leading margins and the screen itself stay freshly built. */
+    if (rigid && any && s_prevbank && s_prev.ok && s_prev.rigid[bg] && s_prev.key[bg] == s_cur.key[bg]) {
+        int dx = (hs - s_prev.hs[bg]) & (s_cur.ww[bg] - 1), dy = (vs - s_prev.vs[bg]) & (s_cur.wh[bg] - 1);
+        if (dx >= s_cur.ww[bg] / 2) dx -= s_cur.ww[bg];
+        if (dy >= s_cur.wh[bg] / 2) dy -= s_cur.wh[bg];
+        if (abs(dx) <= GLIDE_MAX && abs(dy) <= GLIDE_MAX) {
+            Texel (*old)[LW] = s_prevbank->bg[bg];
+            for (int ly = 0; ly < LH; ly++) {
+                const int top = ly < MARGIN, bottom = ly >= MARGIN + NL;
+                const int oy = ly + dy;
+                if (oy < 0 || oy >= LH) continue;
+                for (int lx = 0; lx < LW; lx++) {
+                    const int left = lx < MARGIN, right = lx >= MARGIN + 256;
+                    if (!((top && dy >= 0) || (bottom && dy <= 0) || (left && dx >= 0) || (right && dx <= 0))) {
+                        if (!left && !right) lx = MARGIN + 255;          /* skip the screen part */
+                        continue;
+                    }
+                    const int ox = lx + dx;
+                    if (ox < 0 || ox >= LW) continue;
+                    s_bg[bg][ly][lx][0] = old[oy][ox][0];
+                    s_bg[bg][ly][lx][1] = old[oy][ox][1];
+                }
+            }
+            ++s_trail_copies;
+        }
+    }
+    if (any) s_bg_used |= 1u << bg;
+}
+
+/* Each sprite slot's screen position this field; groups by the move since the previous
+ * built field (group 0 = still). */
+static int Wrap(int d, int m) { d &= m - 1; return d >= m / 2 ? d - m : d; }
+/* A sprite whose previous place is unknown (new, or its OAM slot now holds another object -
+ * FFMQ reshuffles its slots every 16 fields): assume it is still on the map, i.e. it moved
+ * with the camera. Dec 10 (glide-wm3): such slots fell into group 0 (no glide, no camera
+ * lag) for that field: on the world map the town / cave / battlefield icons jumped by the
+ * soft camera's lag (up to ~8 px) every 16 fields while walking - fine when standing. */
+static int GroupFor(int dx, int dy, int hud, const float lp[2], const float lc[2])
+{
+    int g = 1;
+    while (g < s_ngrp && (s_grp_dx[g] != dx || s_grp_dy[g] != dy || s_grp_hud[g] != hud ||
+                          s_grp_lp[g][0] != lp[0] || s_grp_lp[g][1] != lp[1] ||
+                          s_grp_lc[g][0] != lc[0] || s_grp_lc[g][1] != lc[1])) g++;
+    if (g == s_ngrp) {
+        if (s_ngrp == MAX_GROUPS) return 0;
+        s_grp_dx[g] = dx; s_grp_dy[g] = dy; s_grp_hud[g] = hud;
+        s_grp_lp[g][0] = lp[0]; s_grp_lp[g][1] = lp[1];
+        s_grp_lc[g][0] = lc[0]; s_grp_lc[g][1] = lc[1];
+        s_ngrp++;
+    }
+    return g;
+}
+
+static void GroupSprites(const Ff2Field *f)
+{
+    static const uint8_t sizes[8][2] = {{8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{16,32},{16,32}};
+    int y0 = 0;
+    while (y0 < NL - 1 && (INIDISP(y0) & 0x80)) y0++;
+    const uint8_t obsel = OBSEL(y0);
+    s_dbg_shift = 0; s_dbg_n = 0; s_dbg_slot = -1;
+    s_ngrp = 1; s_grp_dx[0] = s_grp_dy[0] = 0; s_grp_hud[0] = 1;
+    s_grp_lp[0][0] = s_grp_lp[0][1] = s_grp_lc[0][0] = s_grp_lc[0][1] = 0;
+    for (int slot = 0; slot < 128; slot++) {
+        const int idx = slot * 2;
+        int x = (f->oam[idx] & 0xff) | (((f->high[idx >> 3] >> (idx & 7)) & 1) << 8);
+        if (x >= 256) x -= 512;
+        const int y = f->oam[idx] >> 8;
+        const int size = sizes[obsel >> 5][(f->high[idx >> 3] >> ((idx & 7) + 1)) & 1];
+        const int vis = x + size > 0 && x < 256 && (y < NL || y + size > 256);
+        s_cur.x[slot] = x; s_cur.y[slot] = y; s_cur.vis[slot] = vis;
+        s_slot_group[slot] = 0;
+        const float lp0 = s_slot_l[slot][0], lp1 = s_slot_l[slot][1];
+        static const float zero2[2] = {0, 0};
+        if (!s_glide || !vis || !s_prev.ok) {
+            s_slot_l[slot][0] = s_slot_l[slot][1] = 0; s_slot_last[slot] = -1000;
+            s_slot_wok[slot] = 0;
+            continue;
+        }
+        int dx0 = 0, dy0 = 0;
+        if (s_prev.vis[slot]) { dx0 = Wrap(x - s_prev.x[slot], 512); dy0 = Wrap(y - s_prev.y[slot], 256); }
+        if (!s_prev.vis[slot] || abs(dx0) > GLIDE_MAX || abs(dy0) > GLIDE_MAX) {
+            s_slot_l[slot][0] = s_slot_l[slot][1] = 0; s_slot_last[slot] = -1000;
+            s_slot_wok[slot] = 0;
+            if (y >= 176 && y < NL) continue;                  /* HUD area: as it is */
+            s_slot_group[slot] = (uint8_t)GroupFor(-s_cam_dc[0], -s_cam_dc[1], 0, zero2, zero2);
+            continue;
+        }
+        const int dx = dx0, dy = dy0;
+        const int hud = !dx && !dy && y >= 176 && y < NL;
+        float lc[2] = {0, 0}, lpv[2] = {lp0, lp1};
+        if (hud || (!s_steady && !s_rhythm && !dx && !dy)) {
+            s_slot_l[slot][0] = s_slot_l[slot][1] = 0;
+            if (!dx && !dy) continue;                       /* group 0: no offset at all */
+            lpv[0] = lpv[1] = 0;
+        } else if (s_rhythm) {
+            /* world move of the object (screen move + camera move) */
+            const int w[2] = {dx + s_cam_dc[0], dy + s_cam_dc[1]};
+            float l[2] = {lp0, lp1};
+            if ((dx || dy) && (w[0] || w[1])) {
+                /* Dec 10 (jump3): a rhythm needs the SAME gap twice in a row (NPC: 3, 3, 3).
+                 * v1 took any single gap of 2-4: the hero's 2 fields on the ground between
+                 * jumps (gap 3) made the next arc step trail by 1 px, decaying over 4 fields,
+                 * every jump. A learned rhythm is kept for the first step after a rest. */
+                const int gap = (int)(s_fieldno - (unsigned)s_slot_last[slot]);
+                int P = 1;
+                if (gap >= 2 && gap <= 4 && gap == s_slot_gap[slot]) P = s_slot_p[slot] = gap;
+                else if (gap >= 2 && gap <= 4) s_slot_p[slot] = 0;      /* a different gap: unlearn */
+                else if (gap == 1) s_slot_p[slot] = 0;
+                else if (s_slot_p[slot] >= 2) P = s_slot_p[slot];
+                s_slot_gap[slot] = gap;
+                s_slot_last[slot] = (int)s_fieldno;
+                for (int a = 0; a < 2; a++) {
+                    l[a] -= (float)w[a];
+                    s_slot_ds[slot][a] = P > 1 ? (float)abs(w[a]) / (float)P : (float)abs(w[a]) + 0.25f;
+                }
+                if (P > 1) ++s_rhythm_slots;
+            }
+            for (int a = 0; a < 2; a++) {                  /* drain toward 0 */
+                const float ds = s_slot_ds[slot][a] > 0 ? s_slot_ds[slot][a] : 1.0f;
+                if (l[a] > 0) l[a] = l[a] > ds ? l[a] - ds : 0;
+                else if (l[a] < 0) l[a] = -l[a] > ds ? l[a] + ds : 0;
+                if (l[a] > GLIDE_MAX || l[a] < -GLIDE_MAX) l[a] = 0;
+                lc[a] = l[a];
+            }
+            s_slot_l[slot][0] = lc[0]; s_slot_l[slot][1] = lc[1];
+        } else {
+            s_slot_l[slot][0] = s_slot_l[slot][1] = 0;
+            lpv[0] = lpv[1] = 0;
+        }
+        const int g = GroupFor(dx, dy, 0, lpv, lc);
+        if (!g) continue;                                  /* too many different moves: still */
+        s_slot_group[slot] = (uint8_t)g;
+        {   /* shown map position at t = 1: screen + this field's BG1 scroll + residual */
+            const int still = dx + s_cam_dc[0] == 0 && dy + s_cam_dc[1] == 0;
+            const float wx = (float)(x + s_cur.hs[0]) + lc[0], wy = (float)(y + s_cur.vs[0]) + lc[1];
+            if (still && s_slot_wok[slot] && s_cam_valid) {
+                float ch = fabsf(wx - s_slot_wpos[slot][0]);
+                const float chy = fabsf(wy - s_slot_wpos[slot][1]);
+                if (chy > ch) ch = chy;
+                if (ch > 128) ch = 0;                    /* map wrap */
+                s_dbg_n++;
+                if (ch > s_dbg_shift) { s_dbg_shift = ch; s_dbg_slot = slot; }
+            }
+            s_slot_wpos[slot][0] = wx; s_slot_wpos[slot][1] = wy; s_slot_wok[slot] = 1;
+        }
+    }
+    for (int g = 0; g < s_ngrp; g++) memset(s_grp[g], 0, sizeof s_grp[g]);
+}
+
+/* Sprite colour math exactly like the engine's PPU (ppu.c line compose): the sub screen pixel
+ * (highest of the sub-screen BGs, built in s_bg at this field's position) added or subtracted,
+ * halved if CGADSUB bit 6; a transparent sub screen uses the fixed colour, not halved. */
+static unsigned ObjMath(const Ff2Field *f, int sy, int sx, unsigned col)
+{
+    const unsigned cga = CGADSUB(sy), cgw = CGWSEL(sy);
+    unsigned c2 = FIXCOL(sy) & 0x7fff;
+    int half = (cga & 0x40) != 0;
+    if (cgw & 2) {
+        unsigned z = 0; int found = 0;
+        for (int bg = 0; bg < 3; bg++) {
+            if (!(TS(sy) & (1 << bg))) continue;
+            const uint16_t *t = s_bg[bg][sy + MARGIN][sx + MARGIN];
+            if ((t[0] & 0x8000) && (!found || t[1] > z)) { z = t[1]; c2 = t[0] & 0x7fff; found = 1; }
+        }
+        if (!found) { c2 = FIXCOL(sy) & 0x7fff; half = 0; }
+    }
+    unsigned out = 0;
+    for (int sh = 0; sh < 15; sh += 5) {
+        int a = (int)((col >> sh) & 31), b = (int)((c2 >> sh) & 31), v;
+        if (cga & 0x80) { v = a - b; if (v < 0) v = 0; }
+        else v = a + b;
+        if (half) v >>= 1;
+        if (v > 31) v = 31;
+        out |= (unsigned)v << sh;
+    }
+    return out;
+}
+
+/* what: 1 = the self-check sprite layer (s_obj), 2 = the glide groups (s_grp) */
+static void BuildObj(const Ff2Field *f, int what)
+{
+    static const uint8_t sizes[8][2] = {{8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{16,32},{16,32}};
+    if (what & 1) memset(s_obj, 0, sizeof(Texel) * LH * LW);
+    const int nolimits = (f->render_flags & 8) != 0;    /* kPpuRenderFlags_NoSpriteLimits */
+    for (int sy = 0; sy < NL; sy++) {
+        if ((INIDISP(sy) & 0x80) || !(TM(sy) & 0x10)) continue;
+        const int line = sy;
+        const uint8_t obsel = OBSEL(sy);
+        int found[128], nf = 0, tiles = 0;
+        const uint8_t start = (R(sy)[63] & 0x80) ? (R(sy)[62] & 0xfe) : 0;
+        for (int i = 0; i < 128; i++) {
+            const int idx = (uint8_t)(start + i * 2);
+            const uint8_t yy = (uint8_t)(f->oam[idx] >> 8);
+            const uint8_t row = (uint8_t)(line - yy);
+            const int big = (f->high[idx >> 3] >> ((idx & 7) + 1)) & 1;
+            const int size = sizes[obsel >> 5][big];
+            if (row < size) {
+                int x = (f->oam[idx] & 0xff) | (((f->high[idx >> 3] >> (idx & 7)) & 1) << 8);
+                if (x >= 256) x -= 512;
+                if (x + size > 0 && x < 256) {
+                    if (nf >= 32 && !nolimits) break;
+                    found[nf++] = idx;
+                }
+            }
+        }
+        for (int k = nf; k > 0; k--) {
+            const int idx = found[k - 1];
+            uint8_t row = (uint8_t)(line - (f->oam[idx] >> 8));
+            const int big = (f->high[idx >> 3] >> ((idx & 7) + 1)) & 1;
+            const int size = sizes[obsel >> 5][big];
+            int x = (f->oam[idx] & 0xff) | (((f->high[idx >> 3] >> (idx & 7)) & 1) << 8);
+            if (x >= 256) x -= 512;
+            const int a1 = f->oam[idx + 1];
+            const unsigned adr1 = (unsigned)(obsel & 7) << 13, adr2 = adr1 + ((unsigned)((obsel & 0x18) + 8) << 9);
+            const unsigned objadr = (a1 & 0x100) ? adr2 : adr1;
+            if (a1 & 0x8000) row = (uint8_t)(size - 1 - row);
+            const unsigned palbase = 0x80 + 16 * ((a1 >> 9) & 7);
+            const int prio = (a1 >> 12) & 3;
+            for (int col = 0; col < size; col += 8) {
+                if (col + x <= -8 || col + x >= 256) continue;
+                if (++tiles > 34 && !nolimits) break;
+                const int usedcol = (a1 & 0x4000) ? size - 1 - col : col;
+                const int tile = ((((a1 & 0xff) >> 4) + (row >> 3)) << 4) | (((a1 & 0xf) + (usedcol >> 3)) & 0xf);
+                const unsigned a = (objadr + (unsigned)tile * 16 + (row & 7)) & 0x7fff;
+                const uint32_t plane = f->vram[a] | (uint32_t)f->vram[(a + 8) & 0x7fff] << 16;
+                for (int px = 0; px < 8; px++) {
+                    const int sx = col + x + px;
+                    if (sx < 0 || sx >= 256) continue;
+                    const int bit = (a1 & 0x4000) ? px : 7 - px;
+                    const int c = (int)(((plane >> bit) & 1) | ((plane >> (8 + bit)) & 1) << 1 |
+                                  ((plane >> (16 + bit)) & 1) << 2 | ((plane >> (24 + bit)) & 1) << 3);
+                    if (!c) continue;
+                    uint16_t t0 = (uint16_t)((f->cgram[palbase + c] & 0x7fff) | 0x8000);
+                    if (palbase >= 0xc0 && (CGADSUB(sy) & 0x10) && ((CGWSEL(sy) >> 4) & 3) != 3)
+                        t0 = (uint16_t)(ObjMath(f, sy, sx, t0 & 0x7fff) | 0x8000);
+                    const uint16_t t1 = (uint16_t)(kObjDepth[prio] << 12 | (idx >> 1));
+                    if (what & 1) {
+                        s_obj[sy + MARGIN][sx + MARGIN][0] = t0;
+                        s_obj[sy + MARGIN][sx + MARGIN][1] = t1;
+                    }
+                    if (what & 2) {
+                        Texel *g = &s_grp[s_slot_group[idx >> 1]][sy + MARGIN][sx + MARGIN];
+                        (*g)[0] = t0; (*g)[1] = t1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+static int Refuse(const Ff2Field *f)
+{
+    if (!f->visible_lines) return 0;
+    int bright = -1;
+    for (int y = 0; y < NL; y++) {
+        if (INIDISP(y) & 0x80) continue;
+        if ((BGMODE(y) & 7) != 1) return 1;
+        if (MOSAIC(y) & 0xf) return 2;
+        if (TMW(y)) return 3;
+        /* Dec 10 (Bone Dungeon B1: wading in the water = translucent sprites, CGADSUB $50 with
+         * BG2 on the sub screen; 518 refused fields in that room, each a plain picture without
+         * glide or soft camera = the stutter at the bridge). Supported: colour math on SPRITES
+         * only (CGADSUB bit 4, palettes 4-7), sub screen = BGs that are also on the main screen,
+         * math always on or always off (CGWSEL bits 4-5 = 0 or 3). Done in BuildObj. */
+        /* Dec 11 (Wintry Cave: CGADSUB $C2, CGWSEL $00 = BG2 minus the fixed colour, halved =
+         * BG2 at half brightness; 11937 refused fields in one session = no soft camera, glide
+         * or softening there): BG math against the FIXED colour is supported (baked into the
+         * BG texels in BgRow). Still refused: backdrop/BG4 math, BG math with the sub screen,
+         * math only inside/outside a window. */
+        if (CGADSUB(y) & 0x2f) {
+            if (CGADSUB(y) & 0x28) return 4;
+            if (CGWSEL(y) & 2) return 4;
+            const int prevent = (CGWSEL(y) >> 4) & 3;
+            if (prevent == 1 || prevent == 2) return 4;
+        }
+        if (CGADSUB(y) & 0x10) {
+            const int prevent = (CGWSEL(y) >> 4) & 3;
+            if (prevent == 1 || prevent == 2) return 4;
+            if ((CGWSEL(y) & 2) && ((TS(y) & 0x10) || (TS(y) & ~TM(y) & 7))) return 4;
+        }
+        /* Dec 11 (Bone Dungeon: walking into an enemy = CGWSEL $40, black outside the colour
+         * window, an iris closing for 11-16 fields before the battle; refused, the plain picture
+         * snapped the soft camera's lag of up to 7 px at once = the "shake" before battles).
+         * Clip to black is built as a screen-fixed black overlay (ClipOverlay) when that line has
+         * no colour math; with math it is still refused. */
+        if ((CGWSEL(y) & 0xc0) && (CGADSUB(y) & 0x3f)) return 5;
+        if (R(y)[11] & 0x0f) return 6;
+        if (bright < 0) bright = INIDISP(y) & 15;
+        else if ((INIDISP(y) & 15) != bright) return 7;
+    }
+    if (f->flags & 1) return 8;
+    if (f->flags & 2) return 9;
+    if (f->flags & 4) return 10;
+    return -1;
+}
+
+/* Clip to black (CGWSEL bits 6-7) like the engine's line compose (ppu.c: colour window = window
+ * "layer" 5: W1/W2 enable+invert from W12SEL/W34SEL/WOBJSEL bits 20-23, WOBJLOG bits 10-11; clip
+ * mode 1 = black outside the window, 2 = inside, 3 = everywhere). No colour math on such lines
+ * (Refuse), so a clipped pixel is plain black: one more screen-fixed overlay row. */
+static void ClipOverlay(const Ff2Field *f, int y)
+{
+    const unsigned mode = (CGWSEL(y) >> 6) & 3;
+    const uint32_t wsel = (uint32_t)R(y)[46] | (uint32_t)R(y)[47] << 8 | (uint32_t)R(y)[48] << 16 |
+                          (uint32_t)R(y)[49] << 24;
+    const unsigned fl = (wsel >> 20) & 15, logic = (g16(&R(y)[54]) >> 10) & 3;
+    const int w1l = R(y)[50], w1r = R(y)[51], w2l = R(y)[52], w2r = R(y)[53];
+    const int e1 = (fl & 2) && w1l <= w1r, e2 = (fl & 8) && w2l <= w2r;
+    for (int x = 0; x < 256; x++) {
+        int in1 = e1 && x >= w1l && x <= w1r, in2 = e2 && x >= w2l && x <= w2r;
+        if ((fl & 3) == 3) in1 = !in1;
+        if ((fl & 12) == 12) in2 = !in2;
+        int in;
+        if ((fl & 10) == 10) in = logic == 0 ? (in1 | in2) : logic == 1 ? (in1 & in2) : logic == 2 ? (in1 ^ in2) : !(in1 ^ in2);
+        else in = in1 | in2;
+        const int keep = mode == 0 ? 1 : mode == 1 ? in : mode == 2 ? !in : 0;
+        if (!keep) s_overlay[y][x] = 0xff000000u;
+    }
+}
+
+/* The presenter's rules on the CPU at the field's own position, vs the real picture. */
+static long SelfCheck(const Ff2Field *f, int *fx, int *fy)
+{
+    long bad = 0;
+    for (int sy = 0; sy < NL; sy++) {
+        const uint8_t *row = f->pic + (size_t)sy * f->pitch;
+        for (int sx = 0; sx < 256; sx++) {
+            uint32_t argb;
+            if (s_overlay[sy][sx] >> 31) {
+                argb = s_overlay[sy][sx];
+            } else {
+                uint16_t col = s_backdrop[sy][sx][0] & 0x7fff;
+                unsigned z = s_backdrop[sy][sx][1];
+                for (int bg = 0; bg < 3; bg++) {
+                    const uint16_t *t = s_bg[bg][sy + MARGIN][sx + MARGIN];
+                    if ((t[0] & 0x8000) && t[1] > z) { z = t[1]; col = t[0] & 0x7fff; }
+                }
+                const uint16_t *o = s_obj[sy + MARGIN][sx + MARGIN];
+                if ((o[0] & 0x8000) && ((unsigned)(o[1] & 0xf000) | 0xffe) > z) col = o[0] & 0x7fff;
+                argb = s_lut[col];
+            }
+            const uint8_t *p = row + (size_t)sx * 4;
+            if (p[0] != (uint8_t)argb || p[1] != (uint8_t)(argb >> 8) || p[2] != (uint8_t)(argb >> 16)) {
+                if (!bad) { *fx = sx; *fy = sy; }
+                bad++;
+            }
+        }
+    }
+    return bad;
+}
+
+static void Report(void)
+{
+    if (!s_fields) return;
+    unsigned long long refused = 0;
+    for (int i = 0; i < 12; i++) refused += s_refused[i];
+    fprintf(stderr, "[ff2_layers] fields %llu: built %llu, self-check exact %llu, WRONG %llu, refused %llu; "
+                    "layer pictures %llu\n", s_fields, s_built, s_exact, s_wrong, refused, s_pictures);
+    if (s_built)
+        fprintf(stderr, "[ff2_layers] main-thread time per built field: build %.3f ms, self-check %.3f ms "
+                        "(mean), max %.3f ms\n", 1000.0 * s_t_build / (double)s_built,
+                1000.0 * s_t_check / (double)s_built, 1000.0 * s_t_max);
+    if (s_glide > 0)
+        fprintf(stderr, "[ff2_layers] glide: %llu moving fields (sprite groups %.2f mean), %llu pictures "
+                        "drawn at in-between positions\n", s_glide_fields,
+                s_glide_fields ? (double)s_group_sum / (double)s_glide_fields : 0.0, s_glide_pictures);
+    if (s_steady > 0 || s_rhythm > 0)
+        fprintf(stderr, "[ff2_layers] steady camera: %llu fields shown off the real camera; rhythm glide: "
+                        "%llu object steps spread over 2-4 fields; trailing map edges kept from the previous field: %llu\n",
+                s_steady_fields, s_rhythm_slots, s_trail_copies);
+    if (s_calm_shake > 0)
+        fprintf(stderr, "[ff2_layers] calm shake: %u battle background shake moves not shown\n", s_shake_moves);
+    if (s_helper_ok > 0)
+        fprintf(stderr, "[ff2_layers] helper thread: %llu fields adopted, %llu waited > 0.5 ms, longest wait %.3f ms\n",
+                s_waits, s_waited_late, 1000.0 * s_wait_max);
+    fprintf(stderr, "[ff2_layers] refused:");
+    for (int i = 0; i < 12; i++) if (s_refused[i]) fprintf(stderr, " %s %llu,", kRefuse[i], s_refused[i]);
+    fprintf(stderr, "\n");
+}
+
+/* FF2_GLIDE_LOG=<file>: one CSV row per field (built or why not, camera move and lag,
+ * groups, main-thread ms) to line up with SNESRECOMP_PICTURE_LOG when hunting stutters. */
+static FILE *s_glog;
+static int s_glog_checked;
+static void GlideLog(unsigned frame, const char *what, double ms)
+{
+    if (!s_glog_checked) {
+        s_glog_checked = 1;
+        const char *pth = getenv("FF2_GLIDE_LOG");
+        if (pth && *pth && (s_glog = fopen(pth, "w")) != NULL)
+            fprintf(s_glog, "frame,status,bg1_h,bg1_v,cam_dx,cam_dy,lag_x,lag_y,groups,ms,spr_lag_groups,spr_lag_max,still_sprites,still_shift_max,still_shift_slot\n");
+    }
+    if (!s_glog) return;
+    int lg = 0; float lm = 0;
+    for (int g = 1; g < s_ngrp; g++) {
+        float m = 0;
+        for (int a = 0; a < 2; a++) {
+            const float v1 = s_grp_lp[g][a] < 0 ? -s_grp_lp[g][a] : s_grp_lp[g][a];
+            const float v2 = s_grp_lc[g][a] < 0 ? -s_grp_lc[g][a] : s_grp_lc[g][a];
+            if (v1 > m) m = v1;
+            if (v2 > m) m = v2;
+        }
+        if (m > 0) { lg++; if (m > lm) lm = m; }
+    }
+    fprintf(s_glog, "%u,%s,%d,%d,%d,%d,%.3f,%.3f,%d,%.3f,%d,%.3f,%d,%.3f,%d\n", frame, what, s_cur.hs[0], s_cur.vs[0],
+            s_cam_dc[0], s_cam_dc[1], s_cam_lag_cur[0], s_cam_lag_cur[1], s_ngrp, ms, lg, lm,
+            s_dbg_n, s_dbg_shift, s_dbg_slot);
+}
+
+/* Steady camera: after the BG moves of this field are known (s_bg_dx/dy). */
+static void UpdateCamera(void)
+{
+    s_cam_lag_prev[0] = s_cam_lag_cur[0]; s_cam_lag_prev[1] = s_cam_lag_cur[1];
+    s_cam_dc[0] = s_cam_dc[1] = 0;
+    const int valid = !s_nocam && s_glide && s_prev.ok && s_cur.rigid[0] && s_prev.rigid[0] &&
+                      s_cur.key[0] == s_prev.key[0] &&
+                      abs(Wrap(s_cur.hs[0] - s_prev.hs[0], s_cur.ww[0])) <= GLIDE_MAX &&
+                      abs(Wrap(s_cur.vs[0] - s_prev.vs[0], s_cur.wh[0])) <= GLIDE_MAX;
+    for (int bg = 0; bg < 3; bg++) {
+        const int ok = s_glide && s_prev.ok && s_cur.rigid[bg] && s_prev.rigid[bg] && s_cur.key[bg] == s_prev.key[bg];
+        s_bg_rp[bg][0] = s_bg_rc[bg][0]; s_bg_rp[bg][1] = s_bg_rc[bg][1];
+        if (!ok) {
+            s_bg_follow[bg] = 1;
+            s_bg_rp[bg][0] = s_bg_rp[bg][1] = s_bg_rc[bg][0] = s_bg_rc[bg][1] = 0;
+            s_bg_last[bg][0] = s_bg_last[bg][1] = -1000; s_bg_gap[bg][0] = s_bg_gap[bg][1] = 0;
+            s_bg_p[bg][0] = s_bg_p[bg][1] = 0; s_bg_still_n[bg] = 0;
+            s_bg_cam[bg] = 0; s_bg_shake[bg] = 0;
+            continue;
+        }
+        const int d[2] = {s_bg_dx[bg], s_bg_dy[bg]};
+        const int dc[2] = {valid ? s_bg_dx[0] : 0, valid ? s_bg_dy[0] : 0};
+        /* Fixed only after 3 camera-moving fields in a row without a move (Dec 10, user: the
+         * water flickered only walking RIGHT: its own flow -1 px cancelled the camera's +1 on
+         * every 8th field, which looked like "fixed" and dropped the camera lag for a field). */
+        if (dc[0] || dc[1]) {
+            if (d[0] == dc[0] && d[1] == dc[1]) { s_bg_follow[bg] = 1; s_bg_still_n[bg] = 0; }
+            else if (!d[0] && !d[1]) { if (++s_bg_still_n[bg] >= 3) s_bg_follow[bg] = 0; }
+            else s_bg_still_n[bg] = 0;
+        }
+        if (s_calm_shake < 0) {
+            const char *e = getenv("FF2_CALM_SHAKE");
+            s_calm_shake = e ? atoi(e) != 0 : 1;
+            fprintf(stderr, "[ff2_layers] calm shake (battle screen shake not shown) %s (FF2_CALM_SHAKE=0 = show it)\n",
+                    s_calm_shake ? "ON" : "off");
+        }
+        const int shake = s_calm_shake && s_nocam && (abs(d[0]) >= 2 || abs(d[1]) >= 2);
+        if (shake) { s_bg_shake[bg] = 12; ++s_shake_moves; }
+        else if (s_bg_shake[bg] > 0) --s_bg_shake[bg];
+        for (int a = 0; a < 2; a++) {
+            const int own = d[a] - (s_bg_follow[bg] ? dc[a] : 0);
+            float r = s_bg_rp[bg][a];
+            if (s_bg_shake[bg] > 0) {                  /* CALM SHAKE: cancel and hold */
+                r -= (float)own;
+                if (r > GLIDE_MAX || r < -GLIDE_MAX) r = 0;
+                s_bg_rc[bg][a] = r;
+                continue;
+            }
+            if (own && s_rhythm > 0 && (bg != 0 || !valid)) {
+                const int gap = (int)(s_fieldno - (unsigned)s_bg_last[bg][a]);
+                /* learned on the same gap twice; then a gap within 1 of it still counts
+                 * (the water's 8-field rhythm sometimes takes 9) */
+                if (gap >= 2 && gap <= 8 && gap == s_bg_gap[bg][a]) s_bg_p[bg][a] = gap;
+                const int L = s_bg_p[bg][a];
+                const int P = L && gap >= 2 && gap <= 9 && abs(gap - L) <= 1 ? gap : 1;
+                s_bg_gap[bg][a] = gap;
+                s_bg_last[bg][a] = (int)s_fieldno;
+                r -= (float)own;
+                s_bg_ds[bg][a] = P > 1 ? (float)abs(own) / (float)P : (float)abs(own) + 0.25f;
+            }
+            const float ds = s_bg_ds[bg][a] > 0 ? s_bg_ds[bg][a] : 1.0f;
+            if (r > 0) r = r > ds ? r - ds : 0;
+            else if (r < 0) r = -r > ds ? r + ds : 0;
+            if (r > GLIDE_MAX || r < -GLIDE_MAX) r = 0;
+            s_bg_rc[bg][a] = r;
+        }
+        s_bg_cam[bg] = valid && s_steady && s_bg_follow[bg];
+    }
+    if (!valid) {
+        s_cam_valid = 0; s_cam_last[0] = s_cam_last[1] = 0; s_cam_v[0] = s_cam_v[1] = 0;
+        s_cam_lag_prev[0] = s_cam_lag_prev[1] = s_cam_lag_cur[0] = s_cam_lag_cur[1] = 0;
+        return;
+    }
+    s_cam_dc[0] = s_bg_dx[0]; s_cam_dc[1] = s_bg_dy[0];
+    if (!s_cam_valid) { s_cam_lag_prev[0] = s_cam_lag_prev[1] = 0; }
+    s_cam_valid = 1;
+    if (!s_steady) { s_cam_lag_cur[0] = s_cam_lag_cur[1] = 0; return; }
+    /* Dec 10 v2 (glide-jump1: v1's mean-speed filter itself made a near-stop ~16 fields
+     * after every reversal, when the mean changed sign): while the camera moves, the shown
+     * camera falls behind by 1/8 of the move per field (ease-in: 0.875 px for 8 fields), up to
+     * 1 px; on a field without a move it releases up to the last move's size, so the game's
+     * one-field stops (each jump start) are filled. Replayed on glide-jump1: 45 game stops,
+     * 0 shown stops, 0 partial ones. Never ahead by more than 1 px after a reversal; drains
+     * the same way. */
+    int moving = 0;
+    if (s_ease > 0) {
+        /* EASED CAMERA (Dec 10, "still a little harsh"): the shown camera has a speed v that
+         * changes by at most A px/field per field (ease-in and ease-out), aiming at the speed
+         * that would close the remaining distance err = real - shown with that same braking:
+         * sqrt(2 A |err|). Walking at 1 px/field it settles about 1/(2A) px behind (level 1:
+         * A = 1/8, ~4 px, ramps over 8 fields; level 2: A = 1/16, ~8 px, 16 fields); a stop
+         * glides out over the same time; the game's one-field stops become a small dip.
+         * Never more than M px from the real camera (BG margin is 16 px). */
+        const float A = s_ease >= 2 ? 1.0f / 16.0f : 1.0f / 8.0f;
+        /* Reversals (ease2 log): with the same A for braking the shown camera kept going the
+         * old way and swung up to 24 px off (clamped at 9 = an abrupt correction, 395 fields).
+         * Turning against the current speed may change it 4x as fast (overshoot v^2 / 8A:
+         * 2 px at level 2); replay of ease2 + jump5: max 11.6 px off, max speed change 0.25
+         * px/field (turns only; 0.0625 otherwise). */
+        const float M = s_ease >= 2 ? 12.0f : 7.0f;
+        for (int a = 0; a < 2; a++) {
+            const float lag0 = s_cam_lag_prev[a] - (float)s_cam_dc[a];
+            const float err = -lag0;
+            const float des = fabsf(err) > 1e-6f ? copysignf(sqrtf(2.0f * A * fabsf(err)), err) : 0.0f;
+            const float lim = des * s_cam_v[a] < 0 ? 4.0f * A : A;
+            float dv = des - s_cam_v[a];
+            if (dv > lim) dv = lim;
+            if (dv < -lim) dv = -lim;
+            s_cam_v[a] += dv;
+            float lag = lag0 + s_cam_v[a];
+            if (lag > M) lag = M;
+            if (lag < -M) lag = -M;
+            if (fabsf(lag) < 1.0f / 64.0f && fabsf(s_cam_v[a]) < A) { lag = 0; s_cam_v[a] = 0; }
+            s_cam_lag_cur[a] = lag;
+            moving |= lag != 0 || s_cam_lag_prev[a] != 0;
+        }
+        if (moving) ++s_steady_fields;
+        return;
+    }
+    for (int a = 0; a < 2; a++) {
+        float lag = s_cam_lag_prev[a];
+        const int dc = s_cam_dc[a];
+        if (dc) {
+            lag -= (float)dc / 8.0f;
+            if (lag > 1) lag = 1;
+            if (lag < -1) lag = -1;
+            s_cam_last[a] = abs(dc);
+        } else {
+            const float rel = s_cam_last[a] ? (float)s_cam_last[a] : 1.0f;
+            if (lag > 0) lag = lag > rel ? lag - rel : 0;
+            else if (lag < 0) lag = -lag > rel ? lag + rel : 0;
+            s_cam_last[a] = 0;
+        }
+        s_cam_lag_cur[a] = lag;
+        moving |= lag != 0 || s_cam_lag_prev[a] != 0;
+    }
+    if (moving) ++s_steady_fields;
+}
+
+int Ff2Layers_Wanted(void)
+{
+    if (s_on < 0) {
+        const char *e = getenv("FF2_LAYERS");
+        const int gl_only = e && !strcmp(e, "gl");
+        s_mode_nosubmit = e && !strcmp(e, "nosubmit");
+        s_on = !(e && e[0] == '0') && !gl_only &&
+               (Ff2Screen_PicturesPerSecond() > 60 || Ff2Screen_TvLayers());
+        if (s_on) atexit(Report);
+        fprintf(stderr, "[ff2_layers] GPU layers %s\n",
+                s_on ? (s_mode_nosubmit ? "BUILD + SELF-CHECK ONLY (FF2_LAYERS=nosubmit: never shown)"
+                                        : "ON (field positions, self-checked every field; FF2_LAYERS=0 = off)")
+                     : gl_only ? "off (FF2_LAYERS=gl: OpenGL presenter only)"
+                               : "off (used above 60 pictures/s and in TV mode; FF2_TV_LAYERS=0 = off in TV)");
+        if (s_on && Ff2Screen_TvMode())
+            fprintf(stderr, "[ff2_layers] TV mode: one picture per field (the field itself, t = 1); "
+                            "still softening off\n");
+    }
+    return s_on;
+}
+
+static void BuildField(const Ff2Field *f)
+{
+    s_valid = 0;
+    s_cur.ok = 0;
+    if (!s_on || !f || !f->pic) { s_prev.ok = 0; return; }
+    ++s_fields;
+    const int why = Refuse(f);
+    if (why >= 0) { ++s_refused[why]; s_prev.ok = 0; GlideLog(f->frame, kRefuse[why], 0); return; }
+    int bright = 15;
+    s_any_blank = 0;
+    for (int y = 0; y < NL; y++) {
+        if (INIDISP(y) & 0x80) { s_any_blank = 1; continue; }
+        bright = INIDISP(y) & 15;
+    }
+    const double t0 = Now();
+    UpdateLut(bright);
+    if (s_glide < 0) {
+        const char *g = getenv("FF2_GLIDE");
+        s_glide = !(g && g[0] == '0');
+        fprintf(stderr, "[ff2_layers] glide (in-between positions) %s\n", s_glide ? "ON (FF2_GLIDE=0 = off)" : "off");
+        const char *sc = getenv("FF2_STEADY_CAMERA"), *rg = getenv("FF2_RHYTHM_GLIDE");
+        s_steady = s_glide && !(sc && sc[0] == '0');
+        const char *ce = getenv("FF2_CAMERA_EASE");
+        s_ease = ce && ce[0] >= '0' && ce[0] <= '2' ? ce[0] - '0' : 2;   /* user's pick, Dec 10 */
+        s_rhythm = s_glide && !(rg && rg[0] == '0');
+        fprintf(stderr, "[ff2_layers] steady camera %s (eased level %d: FF2_CAMERA_EASE=0 minimal, 1 gentle, "
+                        "2 soft), rhythm glide %s\n",
+                s_steady ? "ON (FF2_STEADY_CAMERA=0 = off)" : "off", s_ease,
+                s_rhythm ? "ON (FF2_RHYTHM_GLIDE=0 = off)" : "off");
+    }
+    ++s_fieldno;
+    s_bg_used = 0;
+    for (int bg = 0; bg < 3; bg++) BuildBg(f, bg);
+    for (int bg = 0; bg < 3; bg++) {
+        s_bg_dx[bg] = s_bg_dy[bg] = 0;
+        if (!s_glide || !s_prev.ok || !s_cur.rigid[bg] || !s_prev.rigid[bg] || s_cur.key[bg] != s_prev.key[bg]) continue;
+        const int dx = Wrap(s_cur.hs[bg] - s_prev.hs[bg], s_cur.ww[bg]), dy = Wrap(s_cur.vs[bg] - s_prev.vs[bg], s_cur.wh[bg]);
+        if (abs(dx) > GLIDE_MAX || abs(dy) > GLIDE_MAX) continue;
+        s_bg_dx[bg] = dx; s_bg_dy[bg] = dy;
+    }
+    {   /* FFMQ: battles have TM bit 3 set (no BG4 in mode 1; fields use $17) */
+        int y0 = 0;
+        while (y0 < NL - 1 && (INIDISP(y0) & 0x80)) y0++;
+        s_nocam = (TM(y0) & 0x08) != 0;
+    }
+    UpdateCamera();
+    /* SPRITE DELAY (Dec 10, world map "the town / cave / battlefield icons shake"; motion-wm):
+     * FFMQ's sprites are one field AHEAD of its BG scroll - the icons start moving one field
+     * before the map and stop one field after it (1223: icons -1 px, BG1 still; 1224: BG1
+     * +1). Smooth scrolling at 240 made that 1 px wobble at every start, stop and corner
+     * visible. Show the sprites of the PREVIOUS capture with this field's backgrounds (they
+     * belong together), paired with this field's camera move for the glide/rhythm maths.
+     * The self-check still compares this field's own sprites. FF2_SPRITE_DELAY=0 = off. */
+    static int s_sdelay = -1;
+    if (s_sdelay < 0) {
+        /* Dec 10, user A/B (run-wm5b): the icons only stand still WITHOUT the delay. The
+         * "one field ahead" came from the motion recorder, which reads OAM at the END of the
+         * field - after FFMQ uploaded the NEXT field's sprites in the bottom forced-blank lines
+         * (the capture used here reads it on the last visible line: sprites and BGs agree).
+         * The world-map shaking was the OAM slot reshuffle (GroupFor). Off unless asked for. */
+        const char *e = getenv("FF2_SPRITE_DELAY");
+        s_sdelay = e && e[0] == '1';
+        fprintf(stderr, "[ff2_layers] sprites shown one field later, with the backgrounds they belong to: %s\n",
+                s_sdelay ? "ON (FF2_SPRITE_DELAY=1)" : "off (FF2_SPRITE_DELAY=1 = on, experiment)");
+    }
+    static Ff2Field s_saved;
+    static int s_saved_ok;
+    if (s_sdelay && s_saved_ok && s_prev.ok && s_saved.frame + 1 == f->frame) {
+        BuildObj(f, 1);
+        GroupSprites(&s_saved);
+        BuildObj(&s_saved, 2);
+    } else {
+        GroupSprites(f);
+        BuildObj(f, 3);
+    }
+    s_saved_ok = 0;
+    if (s_sdelay) {
+        memcpy(&s_saved, f, sizeof s_saved);
+        s_saved.pic = NULL;
+        s_saved_ok = 1;
+    }
+    const uint16_t back = (uint16_t)((f->cgram[0] & 0x7fff) | 0x8000);
+    for (int y = 0; y < NL; y++)
+        for (int x = 0; x < 256; x++) { s_backdrop[y][x][0] = back; s_backdrop[y][x][1] = 0; }
+    for (int y = 0; y < NL; y++) {
+        const uint32_t v = (INIDISP(y) & 0x80) ? 0xff000000u : 0;
+        for (int x = 0; x < 256; x++) s_overlay[y][x] = v;
+        if (!v && (CGWSEL(y) & 0xc0)) ClipOverlay(f, y);
+    }
+    ++s_built;
+    const double t1 = Now();
+    int fx = 0, fy = 0;
+    const long bad = SelfCheck(f, &fx, &fy);
+    const double t2 = Now();
+    s_t_build += t1 - t0; s_t_check += t2 - t1;
+    if (t2 - t0 > s_t_max) s_t_max = t2 - t0;
+    if (bad) {
+        if (++s_wrong <= 20)
+            fprintf(stderr, "[ff2_layers] field %u: self-check WRONG, %ld pixels (first at %d,%d) -> plain picture\n",
+                    f->frame, bad, fx, fy);
+        s_prev.ok = 0;
+        GlideLog(f->frame, "WRONG", 1000.0 * (t2 - t0));
+        return;
+    }
+    ++s_exact;
+    GlideLog(f->frame, "ok", 1000.0 * (t2 - t0));
+    ++s_version;
+    s_valid = 1;
+    s_cur.ok = 1;
+    s_prev = s_cur;
+    if (s_glide) {
+        int moving = s_ngrp > 1;
+        for (int bg = 0; bg < 3; bg++) moving |= s_bg_dx[bg] || s_bg_dy[bg];
+        if (moving) { ++s_glide_fields; s_group_sum += (unsigned long long)s_ngrp; }
+    }
+}
+
+/* ---- publishing (helper) and presenting (main) ------------------------------------- */
+typedef struct {
+    int valid;
+    Bank *bank;
+    unsigned long long version, lut_version;
+    unsigned bg_used;
+    int any_blank, cam_on, glide;
+    int bg_dx[3], bg_dy[3], bg_cam[3];
+    float bg_rp[3][2], bg_rc[3][2];
+    float lag_prev[2], lag_cur[2];
+    float cam_speed;                 /* shown camera move this field (px, larger axis) */
+    int ngrp, grp_dx[MAX_GROUPS], grp_dy[MAX_GROUPS], grp_hud[MAX_GROUPS];
+    float grp_lp[MAX_GROUPS][2], grp_lc[MAX_GROUPS][2];
+} Pub;
+static Pub s_pub[2];
+static int s_front = -1;            /* bank shown now (-1: plain pictures) */
+static int s_job_bank;              /* bank of the pending job */
+static volatile int s_job_pending;  /* main: a field was handed to the helper, not adopted yet */
+static const Ff2Field *s_job_field;
+static pthread_t s_helper;
+static sem_t s_sem_job, s_sem_done;
+
+static void Publish(int b)
+{
+    Pub *P = &s_pub[b];
+    P->valid = s_valid;
+    if (!s_valid) return;
+    P->bank = &s_bank[b];
+    P->version = s_version;
+    P->lut_version = s_bank[b].lut_version;
+    P->bg_used = s_bg_used; P->any_blank = s_any_blank; P->glide = s_glide > 0;
+    P->cam_on = s_cam_valid && s_steady > 0;
+    for (int k = 0; k < 3; k++) {
+        P->bg_dx[k] = s_bg_dx[k]; P->bg_dy[k] = s_bg_dy[k]; P->bg_cam[k] = s_bg_cam[k];
+        for (int a = 0; a < 2; a++) { P->bg_rp[k][a] = s_bg_rp[k][a]; P->bg_rc[k][a] = s_bg_rc[k][a]; }
+    }
+    for (int a = 0; a < 2; a++) { P->lag_prev[a] = s_cam_lag_prev[a]; P->lag_cur[a] = s_cam_lag_cur[a]; }
+    P->cam_speed = 0;
+    for (int a = 0; a < 2; a++) {
+        const float m = fabsf((float)s_cam_dc[a] + s_cam_lag_cur[a] - s_cam_lag_prev[a]);
+        if (m > P->cam_speed) P->cam_speed = m;
+    }
+    P->ngrp = s_ngrp;
+    for (int g = 0; g < s_ngrp; g++) {
+        P->grp_dx[g] = s_grp_dx[g]; P->grp_dy[g] = s_grp_dy[g]; P->grp_hud[g] = s_grp_hud[g];
+        for (int a = 0; a < 2; a++) { P->grp_lp[g][a] = s_grp_lp[g][a]; P->grp_lc[g][a] = s_grp_lc[g][a]; }
+    }
+}
+
+static void BuildInto(int b, const Ff2Field *f)
+{
+    Bank *B = &s_bank[b];
+    s_build = B;
+    s_prevbank = &s_bank[b ^ 1];
+    s_bg = B->bg; s_obj = B->obj; s_grp = B->grp; s_backdrop = B->backdrop;
+    s_overlay = B->overlay; s_lut = B->lut;
+    if (!B->lut_version) B->lut_bright = -1;
+    BuildField(f);
+    Publish(b);
+}
+
+static void *HelperMain(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        sem_wait(&s_sem_job);
+        BuildInto(s_job_bank, s_job_field);
+        sem_post(&s_sem_done);
+    }
+    return NULL;
+}
+
+static int HelperStart(void)
+{
+    if (s_helper_ok >= 0) return s_helper_ok;
+    const char *e = getenv("FF2_LAYERS_THREAD");
+    s_helper_ok = 0;
+    if (!(e && e[0] == '0') && sem_init(&s_sem_job, 0, 0) == 0 && sem_init(&s_sem_done, 0, 0) == 0 &&
+        pthread_create(&s_helper, NULL, HelperMain, NULL) == 0) {
+        pthread_detach(s_helper);
+        s_helper_ok = 1;
+    }
+    fprintf(stderr, "[ff2_layers] builder %s\n", s_helper_ok ? "on a helper thread (FF2_LAYERS_THREAD=0 = main thread)"
+                                                             : "on the main thread");
+    return s_helper_ok;
+}
+
+/* Main thread: take the pending job's bank as the shown one. */
+static void Adopt(int late)
+{
+    if (!s_job_pending) return;
+    const double t0 = Now();
+    sem_wait(&s_sem_done);
+    const double w = Now() - t0;
+    ++s_waits;
+    (void)late;
+    if (w > 0.0005) ++s_waited_late;
+    if (w > s_wait_max) s_wait_max = w;
+    s_job_pending = 0;
+    s_front = s_pub[s_job_bank].valid ? s_job_bank : -1;
+}
+
+void Ff2Layers_WaitIdle(void)
+{
+    if (s_helper_ok > 0) Adopt(0);
+}
+
+void Ff2Layers_AfterField(const Ff2Field *f)
+{
+    if (!s_on) return;
+    if (HelperStart()) {
+        Adopt(0);                                    /* never two jobs at once */
+        s_job_bank = s_front == 0 ? 1 : 0;
+        s_job_field = f;
+        s_job_pending = 1;
+        sem_post(&s_sem_job);
+    } else {
+        const int b = s_front == 0 ? 1 : 0;
+        BuildInto(b, f);
+        s_front = s_pub[b].valid ? b : -1;
+    }
+}
+
+/* Offset in output units (1/scale px). */
+static long Round(double v) { return v >= 0 ? (long)(v + 0.5) : -(long)(-v + 0.5); }
+static int OffF(double v) { return (int)Round(v * (double)s_scale); }
+
+static void Submit(const Pub *P, double t)
+{
+    static SnesGpuLayer layers[24];
+    static SnesGpuLayerFrame frame;
+    Bank *B = P->bank;
+    unsigned n = 0;
+    const int m = -MARGIN * s_scale;
+    const double u = 1.0 - t;
+    const double cx = P->cam_on ? P->lag_prev[0] * u + P->lag_cur[0] * t : 0;
+    const double cy = P->cam_on ? P->lag_prev[1] * u + P->lag_cur[1] * t : 0;
+    SnesGpuLayer bd = {B->backdrop, 256, NL, 256, 0, P->version, kSnesGpuLayerScene, 0, 0, 0, 0, 0, 0};
+    layers[n++] = bd;
+    int moved = 0;
+    for (int bg = 0; bg < 3; bg++) {
+        if (!(P->bg_used & (1u << bg))) continue;
+        /* built at this field's scroll; at t the scroll is still (1 - t) of the move behind
+         * (+ the steady-camera lag), so the content sits that much further the other way */
+        double vx = (double)P->bg_dx[bg] * u, vy = (double)P->bg_dy[bg] * u;
+        vx -= P->bg_rp[bg][0] * u + P->bg_rc[bg][0] * t;     /* own flow, spread (BG FLOW) */
+        vy -= P->bg_rp[bg][1] * u + P->bg_rc[bg][1] * t;
+        if (P->bg_cam[bg]) { vx -= cx; vy -= cy; }
+        const int ox = OffF(vx), oy = OffF(vy);
+        moved |= ox || oy;
+        SnesGpuLayer L = {B->bg[bg], LW, LH, LW, 1u + (unsigned)bg, P->version, kSnesGpuLayerScene,
+                          m + ox, m + oy, 0, 0, 0, 0};
+        layers[n++] = L;
+    }
+    for (int g = 0; g < P->ngrp; g++) {
+        double vx = -(double)P->grp_dx[g] * u, vy = -(double)P->grp_dy[g] * u;
+        if (!P->grp_hud[g]) {
+            vx += P->grp_lp[g][0] * u + P->grp_lc[g][0] * t - cx;
+            vy += P->grp_lp[g][1] * u + P->grp_lc[g][1] * t - cy;
+        }
+        const int ox = OffF(vx), oy = OffF(vy);
+        moved |= ox || oy;
+        SnesGpuLayer o = {B->grp[g], LW, LH, LW, 8u + (unsigned)g, P->version, kSnesGpuLayerSprite,
+                          m + ox, m + oy, 0, 0, 0, 0};
+        layers[n++] = o;
+    }
+    if (P->any_blank) {
+        SnesGpuLayer ov = {B->overlay, 256, NL, 256, 5, P->version, kSnesGpuLayerOverlay, 0, 0, 0, 0, 0, 0};
+        layers[n++] = ov;
+    }
+    frame.native_w = 256; frame.native_h = NL; frame.scale = s_scale;
+    frame.lut = B->lut; frame.lut_version = P->lut_version;
+    frame.count = n; frame.layers = layers;
+    /* STILL SOFTENING (Dec 10 experiment, EasyOnTheEyes_suggestions #3): while scrolling, the
+     * LED's hold blur softens the picture a little; when it stops, every pixel edge is razor
+     * sharp again - a change the eyes notice at each start and stop. Soften the composed
+     * picture by FF2_STILL_SOFT percent (3x3 tent at output resolution, FF2_STILL_SOFT_RADIUS
+     * 1 or 2 output px) when the shown camera is still, fading out as it speeds up to 1 px per
+     * field (the soft camera ramps over 16 fields, so this ramps with it). Default off. */
+    static float s_still = -1;
+    static int s_still_r = 1;
+    if (s_still < 0 || s_still_reload) {
+        s_still_reload = 0;
+        const char *e = getenv("FF2_STILL_SOFT"), *r = getenv("FF2_STILL_SOFT_RADIUS");
+        s_still = e ? (float)atof(e) / 100.0f : 0.0f;
+        if (s_still < 0) s_still = 0;
+        if (s_still > 1) s_still = 1;
+        s_still_r = r ? atoi(r) : 1;
+        if (s_still_r < 1) s_still_r = 1;
+        if (s_still_r > 4) s_still_r = 4;
+        fprintf(stderr, "[ff2_layers] still softening %d%% (radius %d px; FF2_STILL_SOFT=0..100, "
+                        "FF2_STILL_SOFT_RADIUS=1..4)\n", (int)(s_still * 100.0f + 0.5f), s_still_r);
+    }
+    {
+        float sp = P->cam_on ? P->cam_speed : 0.0f;
+        if (sp > 1) sp = 1;
+        frame.soften = Ff2Screen_TvMode() ? 0.0f : s_still * (1.0f - sp);   /* LED only */
+        frame.soften_radius = s_still_r;
+    }
+    snesrecomp_gpu_layers_submit(&frame);
+    ++s_pictures;
+    if (moved) ++s_glide_pictures;
+}
+
+/* Which bank and t for a picture at alpha (0 = the field's deadline). With the helper, t runs
+ * 0, 0.25, 0.5, 0.75 (240): t = 0 is the previous bank at t = 1 (no wait); later pictures
+ * adopt the new bank. Without it: t = 0.25 .. 1 of the field just built (as before). */
+static const Pub *Pick(double alpha, double *t)
+{
+    const double step = Ff2Screen_FieldsPerPicture();
+    if (step >= 1.0 - 1e-9) {
+        /* TV mode / 60: one picture per field = this field at t = 1 (its own self-checked
+         * position + the spread residuals). Wait for the helper rather than show the previous
+         * field (one field of extra latency). */
+        if (s_helper_ok > 0) Adopt(1);
+        *t = 1.0;
+        return s_front >= 0 ? &s_pub[s_front] : NULL;
+    }
+    if (s_helper_ok > 0) {
+        double a = alpha;
+        if (step > 0) a = (double)Round(a / step) * step;
+        if (step > 0 && a > 1.0 - step) a = 1.0 - step;
+        if (a < 0) a = 0;
+        if (s_job_pending && a < 1e-9) {               /* first picture: previous bank, t = 1 */
+            *t = 1.0;
+            return s_front >= 0 ? &s_pub[s_front] : NULL;
+        }
+        Adopt(1);
+        *t = a;
+        if (s_front >= 0 && !s_pub[s_front].glide) *t = 1.0;
+        return s_front >= 0 ? &s_pub[s_front] : NULL;
+    }
+    double tt = 1.0;
+    if (s_glide > 0) {
+        tt = alpha + step;
+        if (step > 0) tt = (double)Round(tt / step) * step;
+        if (tt > 1.0) tt = 1.0;
+        if (tt < step) tt = step;
+    }
+    *t = tt;
+    return s_front >= 0 ? &s_pub[s_front] : NULL;
+}
+
+static int Ready(int width, int height)
+{
+    if (!s_on || s_mode_nosubmit || width != 256 || height != NL) return 0;
+    s_scale = snesrecomp_gpu_layers_scale(256, NL);
+    return s_scale >= 2;
+}
+
+int Ff2Layers_DrawFrame(uint8_t *dst, size_t pitch, const uint8_t *field, int width, int height,
+                         double alpha)
+{
+    (void)dst; (void)pitch; (void)field;
+    /* alpha < 0: a compose-only base picture (second core), not inside BeginDraw/EndDraw. */
+    if (alpha >= 0 && Ready(width, height)) {
+        double t;
+        const Pub *P = Pick(alpha, &t);
+        if (P) Submit(P, t);
+    }
+    return 0;    /* the host copies the field's pixels as usual (and keeps them as the frozen frame) */
+}
+
+int Ff2Layers_DrawInbetween(uint8_t *dst, size_t pitch, const uint8_t *field, int width, int height,
+                             double alpha)
+{
+    if (!Ready(width, height)) return 0;
+    double t;
+    const Pub *P = Pick(alpha, &t);
+    if (!P) return 0;
+    for (int y = 0; y < height; y++)       /* the pixels under the layers: the field itself */
+        memcpy(dst + (size_t)y * pitch, field + (size_t)y * (size_t)width * 4, (size_t)width * 4);
+    Submit(P, t);
+    return 1;
+}

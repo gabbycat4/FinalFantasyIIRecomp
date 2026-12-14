@@ -30,6 +30,7 @@
 #include "snesrecomp_rom_identity.h"  /* generated from rom_identity.txt */
 #include "ff2_motion.h"
 #include "ff2_screen.h"
+#include "ff2_layers.h"
 
 #ifndef __ANDROID__
 #define SDL_MAIN_HANDLED 1
@@ -76,6 +77,9 @@ static const SnesDesktopHostGame kGameHost = {
     /* Phase 3: FF2_PPS=120|240 decouples pictures from fields. */
     .presentation_hz     = Ff2Screen_PresentationHz,
     .simulation_hz_after_config = Ff2Screen_SimulationHz,
+    /* Phase 4: this field's GPU layers (src/ff2_layers.c), above 60 pictures/s. */
+    .draw_frame          = Ff2Layers_DrawFrame,
+    .draw_inbetween      = Ff2Layers_DrawInbetween,
     /* Battery-backed SRAM shows the launcher's SAVES panel. Leave NULL for a
      * title without one. The path is exe-relative. */
     .sram_path           = "saves/save.srm",
