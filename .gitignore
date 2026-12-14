@@ -28,3 +28,7 @@
 
 # Python bytecode from tools/
 __pycache__/
+
+# Old save files brought in for testing (not the project's)
+/FF2ToroiaSave/
+/FF2ToroiaSave.zip

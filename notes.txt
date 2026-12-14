@@ -106,3 +106,13 @@ Step 1: src/ff2_screen.c/.h + src/ff2_affinity.c/.h = FFMQ's (FFMQ_ -> FF2_): FF
        replays. main.c: after_config, emulation_thread, pin_thread, presentation_hz,
        simulation_hz_after_config. No layers yet: at 240 each field's picture is shown 4 times.
        gcc -fsyntax-only -Wall -Wextra clean. Backups /tmp/ff2-*.before3.
+Step 1 RESULT (run-240a.log + timing1.csv, 2.5 min at FF2_PPS=240, Kaipo/world map/hovercraft/battle): user "looked
+       fine". Second core ON, guest on CPU 1 (main 0,2,3,8,10,11). Pictures: 9341 fields with exactly 4 pictures,
+       1 with 3 and 1 with 9+ (start), interval median 4.170 ms (p1 4.040, p99 4.313, max 6.6), 1 over 1.5
+       periods. AUDIO GAPS 1. Main thread: raster 0.36 ms mean (p99 2.7), present 0.12, wait 3.6 of 4.17 ms.
+       Commit 8eee88d. PHASE 3 TIMING DONE (target: every field 4 pictures at 240).
+Dec 14 USER: old save (FF2ToroiaSave/: SRM of "Final Fantasy II (USA) (Rev 1)" = V1.1, outside Toroia castle just
+       after the airship, Cecil Lv 30+). Installed as build-port/saves/save.srm; the Kaipo save kept as
+       saves/backups/save-Kaipo-2026-12-14.srm (+ save-before-Kaipo-2026-12-14.srm = the old .bak).
+       FF2ToroiaSave/ + .zip in .gitignore. CAUTION: save state slot 0 is from Kaipo (F1 would load it and
+       its battery save).
