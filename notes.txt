@@ -377,3 +377,50 @@ Step 4b: BATTLE EDGE FLICKER (user: "the left and right part of the battles kind
        per map (columns 0, 255); now 0 in all five. Backup /tmp/ff2_layers.c.before-edgefix.
        LESSON: the self-check proves the layers, not what is submitted - compare the GPU output once per new feature.
        FFMQ has the same condition for its iris overlay (ffmq_layers.c ClipOverlay / any_blank): check it there.
+Step 4b RESULT (run-edge1.log, 10261 fields): WRONG 0, 0 audio gaps; committed by the user (a999b6b). NEXT STEPS 4 DONE.
+
+Dec 15 NEXT STEPS 5 (user: battle fast-forward first, then dash)
+Step 5a: BATTLE FAST-FORWARD src/ff2_ff.c/.h (from ffmq_ff.c): battle = mode 1, TM $1F, $0685 set. Comfort row "Battle
+       speed" Normal / 2x / 3x (FF2_BATTLE_SPEED, default Normal). FF2's battles are real time -> normal speed while
+       the glove cursor is shown (OAM slots 0-5, tile $14A, x >= 0) and 30 fields after; FF2_FF_MENUS=1 = fast in
+       the menus too. Checked on motion1-3: glove never outside battles; gaps between a command and its list ~20
+       fields. Menu rows 27 px apart (room for the dash rows). Exit line "[ff2_ff] ...". Backups /tmp/*.before-ff.
+Step 5a RESULT (run-ff1.log 13240 fields: 3824 fast, 1966 normal for the menus; run-ff2.log FF2_FF_MENUS=1): user wants the
+       ALWAYS FAST version ("I like that one a lot") -> now the default; FF2_FF_MENUS=0 = normal speed in the
+       menus. WRONG 0. Audio gaps at 3x: 45 and 12 (jobs over 16.7 ms: 141 and 80; 2x not counted apart) -
+       user did not mention skips; look at it with the plasma PC performance step.
+Step 5b: DASH src/ff2_dash.c/.h. The game has 4 walking speeds: $06AC index -> $00:AAF4 px per field (1,2,4,8), step ends when
+       $067B & $00:AAF0 (15,7,3,1) = 0; on foot 0, hovercraft/chocobo 1, black chocobo 2, airships 3 ($00:830C). Dash = speed 1
+       set as the player's routines ($00:A723 town/dungeon, $00:A966 world map) store the direction $06AB (engine
+       store filter), only on foot ($1704 = 0) and not scripted ($06B1 = 0); counter restarted on a change.
+       Button = SNES B = X (cross) on her PS4 pad (user's pick: unused while walking). Comfort row "Dash": Hold X /
+       Hold L1 / Hold R1 / Off (FF2_DASH=b|l|r|0). Exit line "[ff2_dash] N tiles dashed". To watch: map rows in towns
+       at 2 px (FFMQ Falls Basin lesson). Backups /tmp/*.before-dash.
+Step 5b RESULT (run-dash1.log): "0 tiles dashed, 65 walked"; user: no dash, and the airship could not be boarded (she thinks X
+       is the same button). BUG: g_interp816_cur_pc is never cleared by the engine, so in compiled code it is the last
+       interpreted address -> FromPlayer() refused every step. (FFMQ's FromPlayerStep has the same test: check there.)
+       Boarding ($00:9C1D) = the A button (O on her pad) pressed FRESH ($0654 latch) while standing on the ship's
+       tile; B does nothing there. FF2 remaps pads by its own table ($1A05), neutral in her game.
+Step 5c: FromPlayer accepts the interpreter address OR the compiled function name. Log: refused steps (first 5) and
+       which pad buttons were held while walking. Backup /tmp/ff2_dash.c.before-fix.
+Step 5c RESULT (run-dash2.log, 8571 fields): user "the dash is very smooth and low on motion blur, it's great". 186 tiles
+       dashed, 26 walked, 0 refused; WRONG 0; 59 audio gaps (3x battles; not heard).
+Step 5d: CALM BATTLE START (user: after the battle noise the map "zooms in ... like a stutter zoom in", wants it gone, as
+       a toggle). Measured (motion1-2): the effect starts on the field $0685 is set: world map 40 fields mode 7 TM $01,
+       zoom 256,128..176..128..176..128..8 in steps of 8; towns/dungeons 42 fields TM $03 + mosaic; then ~75 fields
+       forced blank, then the battle fades in. Now HoldField() (ff2_layers.c): from that field the last map picture
+       is held (t = 1), 16 fields still, 24 fading to black through a dimmed LUT; the game and its sound run on
+       underneath. At the end s_front = -1 (else the first black field showed the bright map for one picture).
+       Comfort row "Battle start" Calm (default) / Original (FF2_CALM_START=0); exit line "calm battle start: N times".
+       Checked with the real code on dump2 (software GL): still 84.0 for 16 fields, even fade to 0, no flash. Towns
+       not tested offline (no town battle start in the dumps). Backups /tmp/*.before-calmstart.
+Step 5d RESULT (run-calm1.log, 7581 fields): user "the battles are incredible ... so calm and great"; held 6 times; dash 150
+       tiles, 0 refused; WRONG 0.
+Step 5e: PARALLAX (user, screenshot: a mountain dungeon with a forest behind: "the trees ... on a separate layer ... scrolling
+       at a different time"). $00:F2AB, $0FE4 per map: bits 6-7 = own BG2 scroll on, bit 2 / 1 = follows the
+       camera in x / y at 1/2, 1 or 2 times (bits 6-7 = 1, 2, 3), rounded down; without bits 1-2 it drifts ($66/$68,
+       the water of Kaipo $41). The soft camera's lag went into BG2 in full. Now BG2 = factor x the shown camera
+       with fractions (s_par..., checked against the registers every field, else as before). At 2x the camera trails
+       6 px at most (16 px texture margin). Offline (real code, start - 64 fields - stop - back, 240): trees off
+       their place before 3.9 px walking / 6.0 dashing at 1/2, 7.5 / 12.0 at 2x; now 0.12 at 1/2. Exit line "parallax:".
+       Backup /tmp/ff2_layers.c.before-parallax.

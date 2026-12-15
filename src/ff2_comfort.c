@@ -47,10 +47,16 @@ static const Row kRows[] = {
      4, {"Off", "Light", "Medium", "Strong"}, {"0", "30", "40", "50"}, 2, 1},
     {"Screen shake", "BattleShake", "FF2_CALM_SHAKE", "Battle background shakes: Calm keeps the screen still",
      2, {"Calm", "Shown"}, {"1", "0"}, 0, 1},
+    {"Battle start", "BattleStart", "FF2_CALM_START", "Calm fades the map out; Original zooms and breaks it up",
+     2, {"Calm", "Original"}, {"1", "0"}, 0, 1},
     {"Smooth movers", "SmoothMovers", "FF2_RHYTHM_GLIDE", "People's steps and the town water glide smoothly",
      2, {"On", "Off"}, {"1", "0"}, 0, 1},
     {"Random battles", "RandomBattles", "FF2_ENCOUNTERS", "Fewer = half as many, Rare = about a quarter; not bosses",
      3, {"Normal", "Fewer", "Rare"}, {"100", "50", "25"}, 0, 1},
+    {"Battle speed", "BattleSpeed", "FF2_BATTLE_SPEED", "Battles run faster, menus and sound too; the rest stays normal",
+     3, {"Normal", "2x", "3x"}, {"1", "2", "3"}, 0, 1},
+    {"Dash", "Dash", "FF2_DASH", "Hold the button to walk twice as fast (X = the SNES B button)",
+     4, {"Hold X", "Hold L1", "Hold R1", "Off"}, {"b", "l", "r", "0"}, 0, 1},
 };
 enum { NROWS = (int)(sizeof kRows / sizeof kRows[0]) };
 
@@ -217,9 +223,9 @@ static void Draw(void)
     snes_ovl_draw_text(d, PW, PH, 24, 16, "COMFORT", 0xFFFFFFFFu, 3);
     snes_ovl_draw_text(d, PW, PH, 210, 24, "Final Fantasy II", 0xFF90A0C0u, 1);
     for (int i = 0; i < NROWS; i++) {
-        const int y = 60 + i * 34;
+        const int y = 60 + i * 27;          /* room for 11 rows above the help text */
         const int sel = i == s_sel;
-        if (sel) snes_ovl_fill_rect(d, PW, PH, 12, y - 6, PW - 24, 28, 0xFF2C3E6Cu);
+        if (sel) snes_ovl_fill_rect(d, PW, PH, 12, y - 5, PW - 24, 26, 0xFF2C3E6Cu);
         const int dim = MonitorOnly(i);
         snes_ovl_draw_text(d, PW, PH, 24, y, kRows[i].label,
                            dim ? 0xFF606878u : sel ? 0xFFFFFFFFu : 0xFFC8D0E0u, 2);

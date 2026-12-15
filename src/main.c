@@ -33,6 +33,8 @@
 #include "ff2_layers.h"
 #include "ff2_comfort.h"
 #include "ff2_encounters.h"
+#include "ff2_ff.h"
+#include "ff2_dash.h"
 
 #ifndef __ANDROID__
 #define SDL_MAIN_HANDLED 1
@@ -74,6 +76,8 @@ static const SnesDesktopHostGame kGameHost = {
     .game_info           = &kGameInfo,
     .num_players         = 2,
     .after_run_frame     = GameAfterRunFrame,
+    /* Dash (src/ff2_dash.c): guest idle, before each field. */
+    .before_run_frame    = Ff2Dash_BeforeField,
     /* Phase 3: screen type (FF2_SCREEN) and the second core (src/ff2_screen.c). */
     .after_config        = GameAfterConfig,
     .emulation_thread    = Ff2Screen_SecondCore,
@@ -86,6 +90,8 @@ static const SnesDesktopHostGame kGameHost = {
     .draw_inbetween      = Ff2Layers_DrawInbetween,
     /* Comfort menu (Ctrl+M / Select+L), src/ff2_comfort.c, from FFMQ. */
     .game_menu           = &kFf2ComfortMenu,
+    /* Battle fast-forward (src/ff2_ff.c, engine fork fields_per_step). */
+    .fields_per_step     = Ff2FF_FieldsPerStep,
     /* Battery-backed SRAM shows the launcher's SAVES panel. Leave NULL for a
      * title without one. The path is exe-relative. */
     .sram_path           = "saves/save.srm",

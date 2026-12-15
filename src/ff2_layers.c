@@ -45,6 +45,7 @@
 #define LW (256 + 2 * MARGIN)
 #define LH (NL + 2 * MARGIN)
 
+extern uint8_t g_ram[];              /* common_rtl.h; main thread with the guest idle only */
 typedef uint16_t Texel[2];
 static unsigned long long s_lut_version, s_version;
 
@@ -146,6 +147,19 @@ static int s_glide = -1;
 /* Dec 11 Comfort menu: re-read the live switches (camera, rhythm glide, calm shake, still
  * softening) from their FF2_* variables. Main thread, guest frozen; the helper reads ints. */
 static int s_still_reload;
+/* PARALLAX (Dec 15, user: in a dungeon "the trees ... are on a separate layer ... scrolling at a different
+ * time"): some towns and dungeons scroll BG2 at another speed than the ground. $00:F2AB, per map from $0FE4:
+ * bits 6-7 set = BG2 has its own scroll ($C9 = 0, $1700 = 3); bit 2 / bit 1 = it follows the camera
+ * horizontally / vertically (the other axis stays 0) at 1/2 (bits 6-7 = 1), 1 (2) or 2 (3) times its position,
+ * rounded down. The soft camera's lag was added to it in full: trees at half speed ran ahead at every start,
+ * stop and turn and slid back. Now BG2 is shown at factor x the SHOWN camera, fractions included. */
+static float s_par[2];              /* this field's factor x, y; read by the main thread, guest idle */
+static int s_par_on;
+static float s_par_frac[2];         /* what the game's rounding dropped (0 or 0.5 px) */
+static int s_par_ok;                /* BG2's registers of this field follow the rule */
+static unsigned long long s_par_fields;
+static int s_hold, s_calm_start = -1;   /* calm battle start (HoldField): fields held so far, 0 = not holding */
+static unsigned s_holds;
 void Ff2Layers_ComfortChanged(void)
 {
     if (s_ease >= 0) {
@@ -160,6 +174,7 @@ void Ff2Layers_ComfortChanged(void)
         const char *e = getenv("FF2_CALM_SHAKE");
         s_calm_shake = e ? atoi(e) != 0 : 1;
     }
+    s_calm_start = -1;
     s_still_reload = 1;
 }
 static unsigned long long s_glide_fields, s_glide_pictures, s_group_sum;
@@ -1298,6 +1313,8 @@ static void Report(void)
     if (s_helper_ok > 0)
         fprintf(stderr, "[ff2_layers] helper thread: %llu fields adopted, %llu waited > 0.5 ms, longest wait %.3f ms\n",
                 s_waits, s_waited_late, 1000.0 * s_wait_max);
+    if (s_par_fields) fprintf(stderr, "[ff2_layers] parallax: BG2 tied to the camera at its own speed in %llu fields\n", s_par_fields);
+    if (s_holds) fprintf(stderr, "[ff2_layers] calm battle start: %u times the map was held still instead of the zoom / mosaic\n", s_holds);
     fprintf(stderr, "[ff2_layers] refused:");
     for (int i = 0; i < 12; i++) if (s_refused[i]) fprintf(stderr, " %s %llu,", kRefuse[i], s_refused[i]);
     fprintf(stderr, "\n");
@@ -1425,13 +1442,22 @@ static void UpdateCamera(void)
          * A = 1/8, ~4 px, ramps over 8 fields; level 2: A = 1/16, ~8 px, 16 fields); a stop
          * glides out over the same time; the game's one-field stops become a small dip.
          * Never more than M px from the real camera (BG margin is 16 px). */
-        const float A = s_ease >= 2 ? 1.0f / 16.0f : 1.0f / 8.0f;
+        float A = s_ease >= 2 ? 1.0f / 16.0f : 1.0f / 8.0f;
         /* Reversals (ease2 log): with the same A for braking the shown camera kept going the
          * old way and swung up to 24 px off (clamped at 9 = an abrupt correction, 395 fields).
          * Turning against the current speed may change it 4x as fast (overshoot v^2 / 8A:
          * 2 px at level 2); replay of ease2 + jump5: max 11.6 px off, max speed change 0.25
          * px/field (turns only; 0.0625 otherwise). */
-        const float M = s_ease >= 2 ? 12.0f : 7.0f;
+        float M = s_ease >= 2 ? 12.0f : 7.0f;
+        if (s_par_on && (s_par[0] > 1 || s_par[1] > 1)) {
+            /* PARALLAX at 2x: BG2 moves 2 x (lag + step) and has 16 px to spare, so the camera may trail 6 px
+             * at most: ease quicker (v^2 / 2A = 6 for the walking speed v; kept until it stands). */
+            static float quick = 1.0f / 12.0f;
+            const int v = abs(s_cam_dc[0]) > abs(s_cam_dc[1]) ? abs(s_cam_dc[0]) : abs(s_cam_dc[1]);
+            if (v) quick = (float)(v * v) / 12.0f;
+            if (quick > A) A = quick;
+            M = 6.0f;
+        }
         for (int a = 0; a < 2; a++) {
             const float lag0 = s_cam_lag_prev[a] - (float)s_cam_dc[a];
             const float err = -lag0;
@@ -1539,6 +1565,13 @@ static void BuildField(const Ff2Field *f)
         s_nocam = (TM(y0) & 0x08) != 0;
     }
     UpdateCamera();
+    s_par_ok = s_par_on && !s_nocam && s_cur.rigid[0] && s_cur.rigid[1];
+    for (int a = 0; a < 2 && s_par_ok; a++) {
+        const double want = (double)s_par[a] * (a ? s_cur.vs[0] : s_cur.hs[0]);
+        s_par_frac[a] = (float)(want - floor(want));
+        if (((int)floor(want) ^ (a ? s_cur.vs[1] : s_cur.hs[1])) & 0xff) s_par_ok = 0;
+    }
+    if (s_par_ok) ++s_par_fields;
     /* SPRITE DELAY (Dec 10, world map "the town / cave / battlefield icons shake"; motion-wm):
      * FFMQ's sprites are one field AHEAD of its BG scroll - the icons start moving one field
      * before the map and stop one field after it (1223: icons -1 px, BG1 still; 1224: BG1
@@ -1636,6 +1669,8 @@ typedef struct {
     unsigned bg_used;
     int any_blank, cam_on, glide;
     int bg_dx[3], bg_dy[3], bg_cam[3];
+    int par;                         /* BG2 at par_k x the shown camera */
+    float par_k[2], par_frac[2];
     float bg_rp[3][2], bg_rc[3][2];
     float lag_prev[2], lag_cur[2];
     float cam_speed;                 /* shown camera move this field (px, larger axis) */
@@ -1661,6 +1696,8 @@ static void Publish(int b)
     P->lut_version = s_bank[b].lut_version;
     P->bg_used = s_bg_used; P->any_blank = s_any_blank; P->glide = s_glide > 0;
     P->cam_on = s_cam_valid && s_steady > 0;
+    P->par = s_par_ok;
+    for (int a = 0; a < 2; a++) { P->par_k[a] = s_par[a]; P->par_frac[a] = s_par_frac[a]; }
     for (int k = 0; k < 3; k++) {
         P->bg_dx[k] = s_bg_dx[k]; P->bg_dy[k] = s_bg_dy[k]; P->bg_cam[k] = s_bg_cam[k];
         for (int a = 0; a < 2; a++) { P->bg_rp[k][a] = s_bg_rp[k][a]; P->bg_rc[k][a] = s_bg_rc[k][a]; }
@@ -1769,9 +1806,47 @@ void Ff2Layers_WaitIdle(void)
     if (s_helper_ok > 0) Adopt(0);
 }
 
+/* CALM BATTLE START (Dec 15, user: "it makes the battle noise but then it just zooms in the camera before the
+ * battle starts ... like a stutter zoom in"). Before every battle the game zooms the world map in and out (40
+ * fields: mode 7, TM $01, zoom 256 -> 128 -> 176 -> 128 -> 176 -> 128 -> 8) and breaks towns and dungeons
+ * into growing blocks (42 fields: TM $03, mosaic); then forced blank until the battle fades in. All of it
+ * starts on the field where $0685 is set (motion1-2). Here the last map picture is held instead, still for 16
+ * fields, then fading to black over 24; the game, its sound and its timing go on underneath.
+ * Comfort row "Battle start"; FF2_CALM_START=0 = the game's own effect. */
+static int HoldField(const Ff2Field *f)
+{
+    static int last = 1;                        /* (a save state may load inside an effect) */
+    const int flag = g_ram[0x0685] != 0, rise = flag && !last;
+    last = flag;
+    if (s_calm_start < 0) {
+        const char *e = getenv("FF2_CALM_START");
+        s_calm_start = !(e && e[0] == '0');
+    }
+    const int tm = f && f->visible_lines ? f->lines[NL / 2][56] : 0;
+    const int effect = f && f->visible_lines && flag && (tm == 0x01 || tm == 0x03);
+    if (!effect || s_front < 0 || (!s_hold && (!rise || !s_calm_start)) || s_hold >= 90) {
+        if (s_hold) s_front = -1;               /* never show the bright map again for one picture */
+        s_hold = 0;
+        return 0;
+    }
+    if (!s_hold) ++s_holds;
+    ++s_hold;
+    s_prev.ok = 0;                              /* the next built field starts afresh */
+    return 1;
+}
+static double HoldLight(void) { return s_hold <= 16 ? 1.0 : s_hold >= 40 ? 0.0 : (40 - s_hold) / 24.0; }
+
 void Ff2Layers_AfterField(const Ff2Field *f)
 {
     if (!s_on) return;
+    if (s_helper_ok > 0) Adopt(0);
+    {   /* (the builder is idle here: it reads these while building) */
+        const unsigned m = g_ram[0x0fe4], sp = m >> 6;
+        s_par_on = g_ram[0x1700] == 3 && !g_ram[0x06c9] && sp && (m & 6);
+        const float k = sp == 1 ? 0.5f : sp == 2 ? 1.0f : 2.0f;
+        s_par[0] = (m & 4) ? k : 0; s_par[1] = (m & 2) ? k : 0;
+    }
+    if (HoldField(f)) return;                   /* keep showing the last map picture */
     if (HelperStart()) {
         Adopt(0);                                    /* never two jobs at once */
         s_job_bank = s_front == 0 ? 1 : 0;
@@ -1850,6 +1925,14 @@ static void Submit(const Pub *P, double t)
         vx -= P->bg_rp[bg][0] * u + P->bg_rc[bg][0] * t;     /* own flow, spread (BG FLOW) */
         vy -= P->bg_rp[bg][1] * u + P->bg_rc[bg][1] * t;
         if (P->bg_cam[bg]) { vx -= cx; vy -= cy; }
+        if (bg == 1 && P->par) {                     /* PARALLAX */
+            vx = P->par_k[0] * (P->bg_dx[0] * u - cx) - P->par_frac[0];
+            vy = P->par_k[1] * (P->bg_dy[0] * u - cy) - P->par_frac[1];
+            if (vx > MARGIN) vx = MARGIN;            /* (2x: the texture has 16 px to spare) */
+            if (vx < -MARGIN) vx = -MARGIN;
+            if (vy > MARGIN) vy = MARGIN;
+            if (vy < -MARGIN) vy = -MARGIN;
+        }
         const int ox = OffF(vx), oy = OffF(vy);
         moved |= ox || oy;
         SnesGpuLayer L = {B->bg[bg], LW, LH, LW, 1u + (unsigned)bg, P->version, kSnesGpuLayerScene,
@@ -1907,6 +1990,20 @@ static void Submit(const Pub *P, double t)
     }
     frame.native_w = 256; frame.native_h = NL; frame.scale = s_scale;
     frame.lut = B->lut; frame.lut_version = P->lut_version;
+    if (s_hold && HoldLight() < 1.0) {           /* calm battle start: the held picture fades out */
+        static uint32_t dim[32768];
+        static unsigned long long dimver;
+        static int dimfor;
+        if (dimfor != s_hold || !dimver) {
+            const unsigned k = (unsigned)(HoldLight() * 256.0 + 0.5);
+            for (int c = 0; c < 32768; c++) {
+                const uint32_t v = B->lut[c];
+                dim[c] = 0xff000000u | (((v & 0xff00ffu) * k >> 8) & 0xff00ffu) | (((v & 0xff00u) * k >> 8) & 0xff00u);
+            }
+            dimfor = s_hold; ++dimver;
+        }
+        frame.lut = dim; frame.lut_version = dimver + (1ull << 61);
+    }
     frame.count = n; frame.layers = layers;
     /* STILL SOFTENING (Dec 10 experiment, EasyOnTheEyes_suggestions #3): while scrolling, the
      * LED's hold blur softens the picture a little; when it stops, every pixel edge is razor
@@ -1933,6 +2030,7 @@ static void Submit(const Pub *P, double t)
          * speed (Publish). Dec 15: it was ignored = full softening at every speed. */
         float sp = P->cam_on || P->air.on ? P->cam_speed : 0.0f;
         if (sp > 1) sp = 1;
+        if (s_hold) sp *= s_hold < 8 ? 1.0f - (float)s_hold / 8.0f : 0.0f;   /* held: coming to rest */
         frame.soften = Ff2Screen_TvMode() ? 0.0f : s_still * (1.0f - sp);   /* LED only */
         frame.soften_radius = s_still_r;
     }
@@ -1947,6 +2045,7 @@ static void Submit(const Pub *P, double t)
 static const Pub *Pick(double alpha, double *t)
 {
     const double step = Ff2Screen_FieldsPerPicture();
+    if (s_hold) { *t = 1.0; return s_front >= 0 ? &s_pub[s_front] : NULL; }
     if (step >= 1.0 - 1e-9) {
         /* TV mode / 60: one picture per field = this field at t = 1 (its own self-checked
          * position + the spread residuals). Wait for the helper rather than show the previous
