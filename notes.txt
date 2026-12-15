@@ -465,3 +465,17 @@ Step 5i: CAUSE = my FlashHold of Step 5g. In the video the picture stands still 
        stripes scrolling up: v1 held 56 of 110 fields, v2 0; Exit-style flashes all 16 caught by both.
        LESSON: never sample a picture on a grid to detect changes (SNES art has 4 / 8 / 16 px patterns).
        Backup /tmp/ff2_layers.c.before-flashfix. Flying the moon ship is still to be checked.
+Step 5i RESULT: committed by the user (85cd618).
+Step 5j: FLYING TO THE MOON (user's video FLyingtothemoonfromearth240slowmotion.mp4, airmoon.log, run-moon2.log). Seen:
+       (a) touching the crystal: the room's colours inverted in 2 of every 3 fields; FlashHold missed it (the mean
+       brightness hardly changes); (b) in space big coloured squares = the STARS (lone 8x8 sprites) sized by 512 / zoom like
+       the parked hovercraft (Step 3c), on a screen that is mode 7 with one zoom for all lines; (c) the moon ship is 4 x 4 tiles
+       and flies at y 61: its top row lay outside the centre box = "map objects" (4 groups) -> split, on earth and moon;
+       (d) its take-off was not smoothed: it climbs to 1024..512, not 768..384 (height stuck at 4.5 in the log).
+       Fixes: FlashHold v3 also takes 64+ map colours moved by 10 of 93 on average; s_air.scene (one zoom, not a flight):
+       sprites as the game puts them, no air camera, no zoom glide over a cut; the moon ship's ($1704 = 6) box has
+       no upper end, slots 120-127 (parked ships) excluded; the height curve is read from the game's own tables in
+       WRAM ($7F:0000 + 512 per height, 17 heights; moon ship $7F:2200; $00:C188), smoothed, instead of my cubic.
+       Offline (real code, the game's tables), before -> now: ship tiles taken for map objects 616 -> 0; climb stuck at 4.5 ->
+       even 1.00 steps per field; biggest star 12.8x -> 1x; inverted fields shown 32 -> 0.
+       Backup /tmp/ff2_layers.c.before-moon.

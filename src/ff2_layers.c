@@ -469,6 +469,7 @@ static int Mode7Row(const Ff2Field *f, unsigned my, unsigned mx, int n, Texel *o
  * the self-checked field. Submitted as a screen-sized scene layer, new texture each picture. */
 typedef struct {
     int on, prev_ok;
+    int scene;                  /* one zoom for the whole picture: a planet in space, not a flight */
     int h, v, x0, y0;           /* M7HOFS/VOFS/X/Y (13-bit signed) */
     int a[NL];                  /* zoom per drawn line (0 = blank line) */
     int ph, pv, pa[NL];         /* the previous field's scroll and zoom (prev_ok) */
@@ -500,11 +501,32 @@ static double ZoomAt(const AirParams *A, int y, int game)
  * steps, every 4 fields (12 of 12 ramps). So: read n from the top line, spread each jump over its 4
  * fields (T), let the shown height follow T with an eased speed (as the air camera), and draw the zoom
  * from the curve. After landing the view is drawn this way until the shown height is 0 as well. */
-static double AirFull(int y)    /* full height; cubic fit to the game's table, within 2.2 of every line */
+/* Dec 15 (the moon ship): the game keeps the table of every height in WRAM (17 heights, 512 bytes each:
+ * $7F:0000 the airships, $7F:2200 the moon ship, which climbs to 1024..512 instead of 768..384). The table of
+ * the full height is copied by the main thread (guest idle), its steps of 4 smoothed here. */
+static uint16_t s_full_raw[NL];
+static int s_whale;                 /* $1704 = 6: flying the moon ship */
+static float s_full[NL];
+static void AirFullPrepare(void)
 {
-    const double q = y / 224.0;
-    return 766.127 + q * (-600.636 + q * (296.419 - 80.543 * q));
+    static uint16_t made_for[NL];
+    if (!memcmp(made_for, s_full_raw, sizeof made_for) && s_full[0] > 0) return;
+    memcpy(made_for, s_full_raw, sizeof made_for);
+    int good = s_full_raw[0] > 400 && s_full_raw[0] < 4000 && s_full_raw[NL - 1] > 256;
+    for (int y = 1; y < NL; y++) good &= s_full_raw[y] <= s_full_raw[y - 1];
+    for (int y = 0; y < NL; y++) {
+        const double q = y / 224.0;         /* (the airships' table as a cubic, if the memory is not it) */
+        if (!good) { s_full[y] = (float)(766.127 + q * (-600.636 + q * (296.419 - 80.543 * q))); continue; }
+        double s0 = 0, s1 = 0, s2 = 0, t0 = 0, t1 = 0;
+        for (int k = -12; k <= 12; k++) {
+            if (y + k < 0 || y + k >= NL) continue;
+            const double w = 13 - abs(k), v = s_full_raw[y + k];
+            s0 += w; s1 += w * k; s2 += w * k * k; t0 += w * v; t1 += w * v * k;
+        }
+        s_full[y] = (float)((t0 * s2 - t1 * s1) / (s0 * s2 - s1 * s1));
+    }
 }
+static double AirFull(int y) { return s_full[y]; }
 static double s_ht, s_he, s_hv;     /* T, the shown height, its speed (steps per field) */
 static int s_h_model;               /* the last field's zoom followed the curve */
 static float s_zlast[NL];           /* the last field's shown zoom (valid when that field was mode 7) */
@@ -581,7 +603,8 @@ static double AirHeight(const Ff2Field *f)
 {
     const int y0 = FirstVisible(f);
     if (y0 > 2) return -1;
-    const double n = (M7(y0, 0) - 256) / 8.0;
+    AirFullPrepare();
+    const double n = 64.0 * (M7(y0, 0) - 256) / (s_full_raw[0] > 400 && s_full_raw[0] < 4000 ? s_full_raw[0] - 256 : 512);
     if (n < 0 || n > 64) return -1;
     for (int y = y0; y < NL; y++)
         if (!(INIDISP(y) & 0x80) && fabs(256 + n / 64.0 * (AirFull(y) - 256) - M7(y, 0)) > 10.0) return -1;
@@ -617,7 +640,12 @@ static void BuildBg(const Ff2Field *f, int bg)
         int flat = 1;
         for (int y = 0; y < NL; y++) if (!(INIDISP(y) & 0x80) && M7(y, 0) != 256) flat = 0;
         const int cont = s_prev.ok && (s_prev.key[0] == 1u << 30 || s_prev.key[0] == 1u << 29);
-        const double hn = AirHeight(f);
+        /* Dec 15 (flying to the moon): the trip through space is mode 7 with ONE zoom for all lines (a planet
+         * growing or shrinking) and a sky of star sprites. Those are no map objects: sized by the zoom
+         * like the parked hovercraft, each star became a big square. */
+        int scene = !flat;
+        for (int y = y0 + 1; y < NL; y++) if (!(INIDISP(y) & 0x80) && M7(y, 0) != M7(y0, 0)) scene = 0;
+        const double hn = scene ? -1 : AirHeight(f);
         AirHeightStep(hn, cont);
         /* landed, but the shown view is still coming down: keep drawing it as the airship view */
         if (flat && cont && s_air_last.on && s_h_model && s_he > 0.02 &&
@@ -630,7 +658,7 @@ static void BuildBg(const Ff2Field *f, int bg)
         if (!flat) {
             /* AIRSHIP: per-line zoom; built at the field's own position (screen part only, no
              * camera) for the self-check; the pictures are drawn by Submit with AirRow. */
-            s_air.on = 1;
+            s_air.on = 1; s_air.scene = scene;
             s_air.h = Sext13(M7(y0, 6)); s_air.v = Sext13(M7(y0, 7));
             s_air.x0 = Sext13(M7(y0, 4)); s_air.y0 = Sext13(M7(y0, 5));
             for (int y = 0; y < NL; y++) s_air.a[y] = (INIDISP(y) & 0x80) || !(TM(y) & 1) ? 0 : M7(y, 0);
@@ -658,7 +686,7 @@ static void BuildBg(const Ff2Field *f, int bg)
                 /* Dec 14 (air1.log): acc 0.5 swung the lag to 188 px when turning back (reset at 96 =
                  * the "jumps"). Now Soft 1.0 (8 fields), Gentle 2.0; braking against the real direction
                  * twice as quick; the lag capped at 64 (python model: reversal speed change <= 2 px). */
-                const double acc0 = s_ease >= 2 ? 1.0 : s_ease == 1 ? 2.0 : 0.0;
+                const double acc0 = scene ? 0.0 : s_ease >= 2 ? 1.0 : s_ease == 1 ? 2.0 : 0.0;
                 const int mv[2] = {s_air.dh, s_air.dv};
                 s_air.speed = 0;
                 for (int a = 0; a < 2; a++) {
@@ -698,7 +726,12 @@ static void BuildBg(const Ff2Field *f, int bg)
                 memcpy(s_air.rza, s_air.za, sizeof s_air.rza);
                 s_air.hv = 0;
             }
-            memcpy(s_air.pza, cont ? s_zlast : s_air.za, sizeof s_air.pza);
+            int step_ok = cont;                     /* a cut to another scale is not a zoom */
+            if (scene && cont) {
+                const double a = s_zlast[NL / 2], b = s_air.za[NL / 2];
+                if (a > b * 1.5 || b > a * 1.5) step_ok = 0;
+            }
+            memcpy(s_air.pza, step_ok ? s_zlast : s_air.za, sizeof s_air.pza);
             memcpy(s_zlast, s_air.za, sizeof s_zlast);
             memcpy(s_build->m7, f->vram, sizeof f->vram);
             memcpy(s_build->m7 + 0x8000, f->cgram, sizeof f->cgram);
@@ -845,6 +878,11 @@ static void GroupSprites(const Ff2Field *f)
         const int vis = x + size > 0 && x < 256 && (y < NL || y + size > 256);
         s_cur.x[slot] = x; s_cur.y[slot] = y; s_cur.vis[slot] = vis;
         s_slot_group[slot] = 0;
+        if (s_air.on && s_air.scene) {              /* stars: where the game puts them */
+            s_slot_player[slot] = -1; s_slot_wok[slot] = 0;
+            s_slot_l[slot][0] = s_slot_l[slot][1] = 0; s_slot_last[slot] = -1000;
+            continue;
+        }
         /* FF2 airship (Dec 14, air2.log: when the airship stopped, the hovercraft shared the airship's
          * "no move" group and slid with the view): every sprite off the screen centre is a map object
          * with a group of its own, placed by the perspective projection (Submit); the player's airship
@@ -855,7 +893,10 @@ static void GroupSprites(const Ff2Field *f)
         /* Dec 15 (user: "one tile down and the hovercraft gets bigger"): near the horizon things on the map
          * move only 0-1 px per field, which looked like staying put. The player's airship is always in the
          * centre box (112..120, 96..120 in every log), so anything outside it is on the map. */
-        const int centre_box = abs(x + 8 - 128) <= 28 && y + 8 >= 72 && y + 8 <= 160;
+        /* Dec 15 (airmoon.log: the moon ship lost its top row in the air): it is 4 x 4 tiles, flies at y 61 and
+         * leaves through the top of the screen for space, so its box has no upper end. Parked ships far
+         * away can pass through there: they use slots 120-127, the ships one flies 73-113. */
+        const int centre_box = abs(x + 8 - 128) <= 28 && y + 8 <= 160 && (y + 8 >= 72 || (s_whale && slot < 120));
         if (!s_air.on) s_slot_player[slot] = -1;
         else if (vis && s_prev.ok && s_prev.vis[slot] && (s_air.dh || s_air.dv)) {
             const int sdx = abs(Wrap(x - s_prev.x[slot], 512)), sdy = abs(Wrap(y - s_prev.y[slot], 256));
@@ -1906,9 +1947,17 @@ static int FlashHold(const Ff2Field *f)
     const double luma = (double)sum / 256.0 / (NL * 256);
     const uint8_t *l = f->lines[NL / 2];
     const uint32_t now = (uint32_t)l[0] | (uint32_t)(l[60] & 0xbf) << 8 | (uint32_t)(l[44] | l[45] << 8) << 16;
-    int changed = 0;
-    for (int i = 0; i < 128; i++) changed += f->cgram[i] != cg[i];
-    if (shown >= 0 && s_front >= 0 && fabs(luma - shown) >= 20.0 && (changed >= 32 || now != regs) && s_fhold < 6) {
+    int changed = 0, far = 0;
+    for (int i = 0; i < 128; i++) {
+        const int a = f->cgram[i], b = cg[i];
+        changed += a != b;
+        far += abs((a & 31) - (b & 31)) + abs((a >> 5 & 31) - (b >> 5 & 31)) + abs((a >> 10 & 31) - (b >> 10 & 31));
+    }
+    /* v3 (the moon ship's crystal: the room's colours inverted in 2 of every 3 fields - the mean brightness
+     * hardly changes): all the map's colours far from what they were (10 of 93 on average) is a flash too. */
+    const int bright = fabs(luma - shown) >= 20.0 && (changed >= 32 || now != regs);
+    const int colour = changed >= 64 && far >= 128 * 10;
+    if (shown >= 0 && s_front >= 0 && (bright || colour) && s_fhold < 6) {
         if (!s_fhold) ++s_flashes;
         ++s_fhold;
         s_prev.ok = 0;
@@ -1929,6 +1978,8 @@ void Ff2Layers_AfterField(const Ff2Field *f)
         s_par_on = g_ram[0x1700] == 3 && !g_ram[0x06c9] && sp && (m & 6);
         const float k = sp == 1 ? 0.5f : sp == 2 ? 1.0f : 2.0f;
         s_par[0] = (m & 4) ? k : 0; s_par[1] = (m & 2) ? k : 0;
+        s_whale = g_ram[0x1704] == 6;
+        if (g_ram[0x1700] != 3) memcpy(s_full_raw, g_ram + 0x10000 + (s_whale ? 0x4200 : 0x2000), sizeof s_full_raw);
     }
     if (FlashHold(f)) return;
     if (HoldField(f)) return;                   /* keep showing the last map picture */
