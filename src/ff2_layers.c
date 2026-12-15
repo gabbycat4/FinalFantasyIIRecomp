@@ -163,7 +163,7 @@ void Ff2Layers_ComfortChanged(void)
     s_still_reload = 1;
 }
 static unsigned long long s_glide_fields, s_glide_pictures, s_group_sum;
-static int s_any_blank;             /* overlay needed */
+static int s_any_blank;             /* the overlay has pixels (blank lines, clip, edge strips) */
 static unsigned s_bg_used;          /* BG layers with any texel */
 static int s_scale;
 
@@ -1159,6 +1159,10 @@ static void EdgeOverlay(const Ff2Field *f, int y)
         if (hid[x] && !(s_overlay[y][x] >> 31)) {
             const uint8_t *q = row + (size_t)x * 4;
             s_overlay[y][x] = 0xff000000u | (uint32_t)q[2] << 16 | (uint32_t)q[1] << 8 | q[0];
+            /* Dec 15 (user: the outer left and right of battles flicker): without this the overlay was
+             * only submitted on fields with a forced-blank line, so the strips the game hides were
+             * shown, and turned black whenever a plain picture came in between. */
+            s_any_blank = 1;
         }
 }
 
@@ -1231,7 +1235,7 @@ static void ClipOverlay(const Ff2Field *f, int y)
         if ((fl & 10) == 10) in = logic == 0 ? (in1 | in2) : logic == 1 ? (in1 & in2) : logic == 2 ? (in1 ^ in2) : !(in1 ^ in2);
         else in = in1 | in2;
         const int keep = mode == 0 ? 1 : mode == 1 ? in : mode == 2 ? !in : 0;
-        if (!keep) s_overlay[y][x] = 0xff000000u;
+        if (!keep) { s_overlay[y][x] = 0xff000000u; s_any_blank = 1; }
     }
 }
 

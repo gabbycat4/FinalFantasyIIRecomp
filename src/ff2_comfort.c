@@ -22,6 +22,7 @@
 #include "desktop/sdl_compat.h"
 #include "snes_overlay_draw.h"
 #include "ff2_layers.h"
+#include "ff2_encounters.h"
 #include "ff2_screen.h"
 
 enum { PW = 512, PH = 448 };
@@ -48,6 +49,8 @@ static const Row kRows[] = {
      2, {"Calm", "Shown"}, {"1", "0"}, 0, 1},
     {"Smooth movers", "SmoothMovers", "FF2_RHYTHM_GLIDE", "People's steps and the town water glide smoothly",
      2, {"On", "Off"}, {"1", "0"}, 0, 1},
+    {"Random battles", "RandomBattles", "FF2_ENCOUNTERS", "Fewer = half as many, Rare = about a quarter; not bosses",
+     3, {"Normal", "Fewer", "Rare"}, {"100", "50", "25"}, 0, 1},
 };
 enum { NROWS = (int)(sizeof kRows / sizeof kRows[0]) };
 
@@ -256,6 +259,7 @@ static void Change(int dir)
     s_save_failed = !IniSet(snesrecomp_desktop_config_path(), r->key, r->names[s_val[s_sel]]);
     if (r->live) {
         Ff2Layers_ComfortChanged();
+        Ff2Encounters_Changed();
     }
     fprintf(stderr, "[comfort] %s = %s%s\n", r->key, r->names[s_val[s_sel]],
             r->live ? "" : " (next start)");

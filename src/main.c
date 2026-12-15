@@ -32,6 +32,7 @@
 #include "ff2_screen.h"
 #include "ff2_layers.h"
 #include "ff2_comfort.h"
+#include "ff2_encounters.h"
 
 #ifndef __ANDROID__
 #define SDL_MAIN_HANDLED 1
@@ -51,6 +52,7 @@ static void GameAfterRunFrame(const SnesDesktopHostFrameStats *stats)
 {
     (void)stats;
     Ff2MotionAfterFrame();
+    Ff2Encounters_AfterFrame();
 }
 
 /* Phase 3: screen type (FF2_SCREEN), pictures per second (FF2_PPS), second core. */

@@ -345,3 +345,35 @@ Step 3d: (1) AIR HEIGHT (ff2_layers.c AirHeight/AirHeightStep): n read from the 
        Offline flight (real code, ground - sky - ground), change per picture at 240: take-off before median 0, max
        29.8; now 3.8..14.2 (median 13.8); landing before 0 / 39.1, now 2.8..14.2 (median 13.7).
        Backup /tmp/ff2_layers.c.before-airheight.
+Step 3d RESULT (run-air12.log, air12.log): user "everything was perfect". 2639 fields, 1464 airship, built 2205 exact,
+       WRONG 0, 0 audio gaps, build 1.2 ms mean; height never jumps between fields. Commits: engine 061028ea, project
+       de794e5. NEXT STEPS 1 DONE.
+NEXT STEPS 2 DONE (nothing to fix): no airship field refused (the flights are unbroken runs of fields). "Not mode 1" =
+       title and in-game menu (mode 0, TM $1F/$0F) and the battle-start swirl (mode 7 TM $01, zoom 8..256, 40 fields;
+       motion1-3). The 1938 of run-air8 fits time spent in title/menus (not checked field by field: no glide log).
+NEXT STEPS 3 (plasma performance) waits for the plasma PC.
+
+Dec 15 NEXT STEPS 4 (REDUCED RANDOM ENCOUNTERS)
+Decoded from the ROM ($00:8951): each step $0686 + 1 (on wrap $17EF + $11); battle when (table $14:EE00[$0686] + $17EF) & 255
+       < rate. $14:EE00 is a shuffle of 0..255, so rate = battles per 256 steps exactly. Rates: world map $0E:C300 (64
+       bytes, 7/8/10), underworld $C340 = 8, moon $C341 = 8, areas $C342 (512 bytes: 403 x 0, the others 4-10, 4 rooms
+       63). When $C0 is set the compare is skipped (not changed by us).
+Step 4a: src/ff2_encounters.c/.h: scales the 578 rate bytes in the loaded ROM image (AOT code reads them with
+       cpu_read8_paced = live), 0 stays 0, others >= 1; checks code bytes + table sum 1641 first. Comfort row "Random
+       battles" Normal / Fewer / Rare (FF2_ENCOUNTERS=100/50/25, default Normal, live). World map 25.6 -> 51.2 -> 85.3
+       steps per battle (checked offline with the ROM's tables; back to Normal restores every byte). Log: one line
+       per battle with the steps walked since the last ($0685 = battle starting) and a total at exit.
+       Backups /tmp/ff2_comfort.c, main.c, CMakeLists .before-enc.
+Step 4a RESULT (run-enc1.log, 26574 fields, 702 steps, 9 battles): user "it's great, I tried all 3 settings". Steps before
+       each battle: Normal 18, 1, 84, 26, 27; Rare 118, 136, 32, 260 (the count runs over setting changes). Default stays
+       Normal (user: "good for everybody"). WRONG 0, 0 audio gaps.
+Step 4b: BATTLE EDGE FLICKER (user: "the left and right part of the battles kind of flickers, on the outskirts"). My bug
+       since Step 1d: the edge strips the game hides (battles 8 px left / 7 px right, maps 1 px each side) were put
+       in the overlay, but Submit only sent the overlay when a line was in forced blank (s_any_blank), which a normal
+       battle never has -> hidden graphics showed there, and went black at every plain picture (swirl, mosaic,
+       fades). The self-check compares the prepared layers, so it could not see it. Now EdgeOverlay and ClipOverlay
+       set s_any_blank. Checked on the COMPOSED output (software GL, t = 1, softening off) against the game's picture:
+       3 battles, Kaipo, world map: before 26144-33600 wrong output px per battle (columns 0-7, 249-255) and 7168
+       per map (columns 0, 255); now 0 in all five. Backup /tmp/ff2_layers.c.before-edgefix.
+       LESSON: the self-check proves the layers, not what is submitted - compare the GPU output once per new feature.
+       FFMQ has the same condition for its iris overlay (ffmq_layers.c ClipOverlay / any_blank): check it there.
