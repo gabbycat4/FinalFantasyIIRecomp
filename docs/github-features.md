@@ -9,3 +9,6 @@
   Rare about a quarter to a third. It changes while you play and never touches your save.
 - **Battle fast-forward.** Battles run at 2x or 3x, sound included; towns, maps and menus stay at normal
   speed. FF2's battles run in real time, so enemies act faster too.
+- **No harsh flashes, no shaking screen.** The Exit spell flips the whole map between dark and white about 20
+  times a second; here the picture just stays calm. Titan's earthquake no longer jerks the battle from side
+  to side. Both can be turned back on in the Comfort menu.

@@ -160,6 +160,9 @@ static int s_par_ok;                /* BG2's registers of this field follow the 
 static unsigned long long s_par_fields;
 static int s_hold, s_calm_start = -1;   /* calm battle start (HoldField): fields held so far, 0 = not holding */
 static unsigned s_holds;
+static int s_fhold, s_calm_flash = -1;  /* calm map flashes (FlashHold): fields held in a row, 0 = not holding */
+static unsigned s_flashes;
+static unsigned long long s_quake_fields;
 void Ff2Layers_ComfortChanged(void)
 {
     if (s_ease >= 0) {
@@ -174,7 +177,7 @@ void Ff2Layers_ComfortChanged(void)
         const char *e = getenv("FF2_CALM_SHAKE");
         s_calm_shake = e ? atoi(e) != 0 : 1;
     }
-    s_calm_start = -1;
+    s_calm_start = s_calm_flash = -1;
     s_still_reload = 1;
 }
 static unsigned long long s_glide_fields, s_glide_pictures, s_group_sum;
@@ -1314,6 +1317,8 @@ static void Report(void)
         fprintf(stderr, "[ff2_layers] helper thread: %llu fields adopted, %llu waited > 0.5 ms, longest wait %.3f ms\n",
                 s_waits, s_waited_late, 1000.0 * s_wait_max);
     if (s_par_fields) fprintf(stderr, "[ff2_layers] parallax: BG2 tied to the camera at its own speed in %llu fields\n", s_par_fields);
+    if (s_quake_fields) fprintf(stderr, "[ff2_layers] calm shake: %llu battle fields with the background put back in place\n", s_quake_fields);
+    if (s_flashes) fprintf(stderr, "[ff2_layers] calm map flashes: %u flashes not shown\n", s_flashes);
     if (s_holds) fprintf(stderr, "[ff2_layers] calm battle start: %u times the map was held still instead of the zoom / mosaic\n", s_holds);
     fprintf(stderr, "[ff2_layers] refused:");
     for (int i = 0; i < 12; i++) if (s_refused[i]) fprintf(stderr, " %s %llu,", kRefuse[i], s_refused[i]);
@@ -1518,6 +1523,39 @@ int Ff2Layers_Wanted(void)
     return s_on;
 }
 
+/* CALM BATTLE SHAKE, FF2 (Dec 15, user: Titan shakes the screen; flash1.csv: BG1 and BG2 H = 0,2,2,1,2,4,2,1, again
+ * and again, for 65 fields). The calm shake of UpdateCamera only works on rigid backgrounds, and FF2 scrolls its battle
+ * backgrounds line by line. In a battle BG2's own H is 0 (the enemies' slide-in and their vanishing lines move
+ * only BG1), so 1..8 px on 64 lines or more is a shake. After the self-check passed at the real position, those
+ * lines of BG2, and BG1's lines with the same offset, are moved back; what that uncovers lies under the 8 px
+ * strips the game hides at each side. */
+static int SmallH(int h, int mod) { h &= mod - 1; return h >= mod / 2 ? h - mod : h; }
+static void CalmQuake(const Ff2Field *f)
+{
+    if (s_calm_shake < 0) {
+        const char *e = getenv("FF2_CALM_SHAKE");
+        s_calm_shake = e ? atoi(e) != 0 : 1;
+    }
+    if (!s_calm_shake || !s_nocam || (BGMODE(FirstVisible(f)) & 7) != 1) return;
+    int n = 0;
+    for (int y = 0; y < NL; y++) {
+        const int h = SmallH(HS(y, 1), 1024);
+        n += !(INIDISP(y) & 0x80) && h && abs(h) <= 8;
+    }
+    if (n < 64) return;
+    ++s_quake_fields;
+    for (int y = 0; y < NL; y++) {
+        const int h = SmallH(HS(y, 1), 1024);
+        if (!h || abs(h) > 8) continue;
+        for (int bg = 0; bg < 2; bg++) {
+            if (s_cur.rigid[bg] || (!bg && SmallH(HS(y, 0), 256) != h)) continue;
+            Texel *row = &s_bg[bg][y + MARGIN][MARGIN];
+            if (h > 0) { memmove(row + h, row, sizeof(Texel) * (size_t)(256 - h)); memset(row, 0, sizeof(Texel) * (size_t)h); }
+            else { memmove(row, row - h, sizeof(Texel) * (size_t)(256 + h)); memset(row + 256 + h, 0, sizeof(Texel) * (size_t)-h); }
+        }
+    }
+}
+
 static void BuildField(const Ff2Field *f)
 {
     s_valid = 0;
@@ -1648,6 +1686,7 @@ static void BuildField(const Ff2Field *f)
         return;
     }
     ++s_exact;
+    CalmQuake(f);
     GlideLog(f->frame, "ok", 1000.0 * (t2 - t0));
     ++s_version;
     s_valid = 1;
@@ -1834,6 +1873,35 @@ static int HoldField(const Ff2Field *f)
     s_prev.ok = 0;                              /* the next built field starts afresh */
     return 1;
 }
+/* CALM MAP FLASHES (Dec 15, user: Rosa's Exit spell). flash1.csv: Exit darkens the map, then swaps the map's
+ * colours for white in 2 of every 3 fields, 16 times (mean brightness 24, 97, 97, 24, ...: 20 flashes a second).
+ * On a map (not in battle) a picture whose mean brightness differs by 20 or more (of 255) from the last shown
+ * one, with no forced blank in between, is not shown: the last picture stays, for 6 fields at most (a lasting
+ * change is then accepted once). Doors, menus and battles go through forced blank or fades (a few units per
+ * field). FF2_CALM_FLASH=0 = the game's own flashes. */
+static int FlashHold(const Ff2Field *f)
+{
+    static double shown = -1;                   /* brightness of the last shown map picture, -1 = none */
+    if (s_calm_flash < 0) {
+        const char *e = getenv("FF2_CALM_FLASH");
+        s_calm_flash = !(e && e[0] == '0');
+    }
+    if (!s_calm_flash || !f || !f->pic || f->visible_lines < NL || g_ram[0x0685]) { shown = -1; s_fhold = 0; return 0; }
+    long sum = 0;
+    for (int y = 1; y < NL; y += 4) {
+        const uint8_t *p = f->pic + (size_t)y * f->pitch;
+        for (int x = 0; x < 256; x += 4) sum += p[x * 4 + 2] * 77 + p[x * 4 + 1] * 150 + p[x * 4] * 29;
+    }
+    const double luma = (double)sum / 256.0 / (56 * 64);
+    if (shown >= 0 && s_front >= 0 && fabs(luma - shown) >= 20.0 && s_fhold < 6) {
+        if (!s_fhold) ++s_flashes;
+        ++s_fhold;
+        s_prev.ok = 0;
+        return 1;
+    }
+    shown = luma; s_fhold = 0;
+    return 0;
+}
 static double HoldLight(void) { return s_hold <= 16 ? 1.0 : s_hold >= 40 ? 0.0 : (40 - s_hold) / 24.0; }
 
 void Ff2Layers_AfterField(const Ff2Field *f)
@@ -1846,6 +1914,7 @@ void Ff2Layers_AfterField(const Ff2Field *f)
         const float k = sp == 1 ? 0.5f : sp == 2 ? 1.0f : 2.0f;
         s_par[0] = (m & 4) ? k : 0; s_par[1] = (m & 2) ? k : 0;
     }
+    if (FlashHold(f)) return;
     if (HoldField(f)) return;                   /* keep showing the last map picture */
     if (HelperStart()) {
         Adopt(0);                                    /* never two jobs at once */
@@ -2045,7 +2114,7 @@ static void Submit(const Pub *P, double t)
 static const Pub *Pick(double alpha, double *t)
 {
     const double step = Ff2Screen_FieldsPerPicture();
-    if (s_hold) { *t = 1.0; return s_front >= 0 ? &s_pub[s_front] : NULL; }
+    if (s_hold || s_fhold) { *t = 1.0; return s_front >= 0 ? &s_pub[s_front] : NULL; }
     if (step >= 1.0 - 1e-9) {
         /* TV mode / 60: one picture per field = this field at t = 1 (its own self-checked
          * position + the spread residuals). Wait for the helper rather than show the previous

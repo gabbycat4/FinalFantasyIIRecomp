@@ -424,3 +424,27 @@ Step 5e: PARALLAX (user, screenshot: a mountain dungeon with a forest behind: "t
        6 px at most (16 px texture margin). Offline (real code, start - 64 fields - stop - back, 240): trees off
        their place before 3.9 px walking / 6.0 dashing at 1/2, 7.5 / 12.0 at 2x; now 0.12 at 1/2. Exit line "parallax:".
        Backup /tmp/ff2_layers.c.before-parallax.
+Step 5e RESULT (run-trees1.log): user "you totally fixed it"; parallax 1283 fields, WRONG 0. Commit d5a164f.
+Step 5f: FLASH / SHAKE RECORDER src/ff2_flashlog.c/.h (FF2_FLASH_LOG=<file>, off otherwise) + tools/ff2_flashes.py: per field
+       the picture's brightness, white share, change, registers, changed palettes, BG scrolls; small pictures of the
+       fields around each jump. To measure spells, attacks, summons and map quakes before calming any of them.
+       Backup /tmp/game_rtl.c.before-flash.
+Dec 15 SAVE: build-port/saves/save.srm = the user's LUNAR SUBTERRANE save (slot 1, party level 59-63 with Rydia; from
+       FF2ToroiaSave/FF2LunarSubterrane/), to check spells and summons. Her Toroia save with tonight's progress and the
+       save state of slot 0 are in saves/backups/ (save-Toroia-2026-12-15.srm, state0-Toroia-2026-12-15.sav).
+Step 5f RESULT (run-flash1.log, flash1.csv, 8373 fields, Lunar save): user: remove Rosa's EXIT flash and TITAN's shake; asks if
+       still softening works in the white cave outside the last dungeon. Measured: Exit (frames 1037-1111) = the map
+       darkened by a blue fixed colour (subtract), then brightness 24,97,97 repeated 16 times (map palettes white,
+       20 flashes a second). Titan (4346-4409) = BG1 + BG2 H 0,2,2,1,2,4,2,1 repeated, 65 fields; the old calm shake only works
+       on rigid BGs, FF2's battle BGs are scrolled per line -> it never worked here. No other battle flash in the
+       recording (brightness 31-39 all through).
+       Still softening in the cave: WORKS (every visible cave field built, except 21 of the door mosaic), but her Camera
+       is GENTLE since the A/B test of Step 3a (I asked for it and never said to set it back): the softening fades in 8
+       fields instead of 16 (up to 15 % per field, Soft 10 %), and that cave is white zigzags on black.
+Step 5g: CALM MAP FLASHES (FlashHold: on maps a picture 20+ of 255 brighter or darker than the last shown one, without
+       a blank between, is not shown; the last one stays, 6 fields at most). On flash1.csv it fires 16 times: the 16 Exit
+       flashes, nothing else. Comfort row "Map flashes" Calm (default) / Original (FF2_CALM_FLASH=0). CALM SHAKE
+       for FF2's battles (CalmQuake: BG2's own H 1..8 px on 64+ lines = shake; BG2 and BG1's shaken lines moved back after
+       the self-check; row "Screen shake" as before). Offline (real code + software GL): Titan's offsets change 0 output
+       pixels (Original: 1.2 million values), flash fields never shown. Vertical shakes are not covered (none seen).
+       12 menu rows, 24 px apart. Backups /tmp/*.before-calmflash.

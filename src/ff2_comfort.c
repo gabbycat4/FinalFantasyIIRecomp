@@ -49,6 +49,8 @@ static const Row kRows[] = {
      2, {"Calm", "Shown"}, {"1", "0"}, 0, 1},
     {"Battle start", "BattleStart", "FF2_CALM_START", "Calm fades the map out; Original zooms and breaks it up",
      2, {"Calm", "Original"}, {"1", "0"}, 0, 1},
+    {"Map flashes", "MapFlashes", "FF2_CALM_FLASH", "Exit spell and event flashes on maps: Calm leaves them out",
+     2, {"Calm", "Original"}, {"1", "0"}, 0, 1},
     {"Smooth movers", "SmoothMovers", "FF2_RHYTHM_GLIDE", "People's steps and the town water glide smoothly",
      2, {"On", "Off"}, {"1", "0"}, 0, 1},
     {"Random battles", "RandomBattles", "FF2_ENCOUNTERS", "Fewer = half as many, Rare = about a quarter; not bosses",
@@ -223,9 +225,9 @@ static void Draw(void)
     snes_ovl_draw_text(d, PW, PH, 24, 16, "COMFORT", 0xFFFFFFFFu, 3);
     snes_ovl_draw_text(d, PW, PH, 210, 24, "Final Fantasy II", 0xFF90A0C0u, 1);
     for (int i = 0; i < NROWS; i++) {
-        const int y = 60 + i * 27;          /* room for 11 rows above the help text */
+        const int y = 58 + i * 24;          /* 12 rows above the help text */
         const int sel = i == s_sel;
-        if (sel) snes_ovl_fill_rect(d, PW, PH, 12, y - 5, PW - 24, 26, 0xFF2C3E6Cu);
+        if (sel) snes_ovl_fill_rect(d, PW, PH, 12, y - 4, PW - 24, 23, 0xFF2C3E6Cu);
         const int dim = MonitorOnly(i);
         snes_ovl_draw_text(d, PW, PH, 24, y, kRows[i].label,
                            dim ? 0xFF606878u : sel ? 0xFFFFFFFFu : 0xFFC8D0E0u, 2);
