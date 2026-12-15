@@ -517,3 +517,14 @@ Step 6b: WATER AT THE PILLAR (Baron castle, user's save state slot 1 = F2; calm 
        Offline (VRAM / CGRAM / OAM / WRAM out of save1.sav, registers of the Kaipo dump, real code, software GL, 240): pixels changed
        at the snap 1776 (mean 92 of 255) -> 0; the picture at the field's own position unchanged. Also the bridge's edges.
        Smooth movers can stay On. Backup /tmp/ff2_layers.c.before-pillar. NOT YET SEEN IN THE GAME.
+Step 6b RESULT (run-water1.log): user "everything looks good"; WRONG 0. Commit 744eae8. Test runner on the plasma updated (FF2 entry).
+Dec 15 PLASMA RESULT 2 (PlasmaTVtest/FF2-2026-12-15_0602, TV 60 Hz, 9 min, 3x battles): 32641 pictures, 1 per field, 13 over 1.5 periods (two are the
+       Comfort menu / its pause; 5 in the first 2 minutes at fields 6648-6674 = the same spot as in the first run; 5 in battles at 3x, 25-31 ms),
+       WRONG 0 of 28655, 9 audio gaps (a state save + load included). 2 battles at 3x, 1020 shown fields.
+Step 6c: MISTY CAVE SHAKES (user, plasma). $0FE4 $71 (map $6C): BG2 = mist over the whole screen, half and half with the cave, drifting 1 px per 8
+       fields. The cave is baked into BG2, so the spread-out drift moved the cave up to 7/8 px and snapped it back, 7.5 times a second.
+       Fix: s_sub_lock: where the see-through BG2 lies over a detailed BG1 (colour steps on > 1/32 of the screen; castle water and Kaipo
+       0.00 %, a full-screen mist over the castle 25 %), BG2 moves only with BG1; its drift goes in the game's own 1 px steps.
+       Offline (castle state with BG2 made full-screen, real code, 240): wall wobble -> 0; castle water as before.
+       Exit line "see-through layer (mist) kept in step with the map: N fields" (must be > 0 after the Misty Cave). Backup
+       /tmp/ff2_layers.c.before-mist. NOT YET SEEN IN THE REAL CAVE.

@@ -392,8 +392,23 @@ static uint16_t SubMath(unsigned cga, unsigned a, unsigned b, int half)
 static unsigned long long s_submath_fields;
 static uint16_t s_bgraw[LH][LW];   /* BG2 colours before the bake (for WadeBake) */
 static unsigned long long s_wade_px, s_wade_fields;
+/* Dec 15 (plasma, Misty Cave: "the first cave is shaking a lot"): $0FE4 = $71, a mist over the WHOLE screen that
+ * drifts 1 px per 8 fields, mixed half and half with the cave. The cave is inside the baked BG2 texels, so the
+ * spread-out drift (up to 7/8 px) moved the cave's picture too and snapped it back 7.5 times a second. Where the
+ * see-through layer lies over a detailed BG1 (a colour step to the next pixel on more than 1 in 32 of the screen's
+ * pixels), BG2 is shown at the field's own position, moving only with BG1: the drift goes in the game's 1 px steps.
+ * Water over plain water keeps the smooth drift. Kept until BG2's settings change (a new map). */
+static int s_sub_lock;
+static uint32_t s_sub_lock_key;
+static unsigned long long s_sub_lock_fields;
+static int ColourStep(unsigned a, unsigned b)
+{
+    return abs((int)(a & 31) - (int)(b & 31)) + abs((int)(a >> 5 & 31) - (int)(b >> 5 & 31)) +
+           abs((int)(a >> 10 & 31) - (int)(b >> 10 & 31)) >= 4;
+}
 static void SubBake(const Ff2Field *f, int bg)
 {
+    int detail = 0;
     int on = 0;
     for (int y = 0; y < NL && !on; y++) on = SubMathOn(f, y, bg);
     if (!on) return;
@@ -423,10 +438,18 @@ static void SubBake(const Ff2Field *f, int bg)
                     u = v;
                     break;
                 }
-            }
+            } else if (bg == 1 && sy >= 0 && sy < NL && lx >= MARGIN && lx < MARGIN + 255 &&
+                       (u[0] & s_bg[0][ly][lx + 1][0] & 0x8000))
+                detail += ColourStep(u[0], s_bg[0][ly][lx + 1][0]);
             if (u[0] & 0x8000) t[0] = SubMath(cga, t[0] & 0x7fff, u[0] & 0x7fff, (cga & 0x40) != 0);
             else t[0] = SubMath(cga, t[0] & 0x7fff, fix, 0);
         }
+    }
+    if (bg == 1) {
+        const uint32_t key = s_cur.key[1] & 0x1fff;      /* (without the colour math: it changes in a fade) */
+        if (!s_prev.ok || key != s_sub_lock_key) s_sub_lock = 0;
+        s_sub_lock_key = key;
+        if (detail * 32 > NL * 256) s_sub_lock = 1;
     }
 }
 
@@ -1382,6 +1405,7 @@ static void Report(void)
         fprintf(stderr, "[ff2_layers] helper thread: %llu fields adopted, %llu waited > 0.5 ms, longest wait %.3f ms\n",
                 s_waits, s_waited_late, 1000.0 * s_wait_max);
     if (s_par_fields) fprintf(stderr, "[ff2_layers] parallax: BG2 tied to the camera at its own speed in %llu fields\n", s_par_fields);
+    if (s_sub_lock_fields) fprintf(stderr, "[ff2_layers] see-through layer (mist) kept in step with the map: %llu fields\n", s_sub_lock_fields);
     if (s_quake_fields) fprintf(stderr, "[ff2_layers] calm shake: %llu battle fields with the background put back in place\n", s_quake_fields);
     if (s_flashes) fprintf(stderr, "[ff2_layers] calm map flashes: %u flashes not shown\n", s_flashes);
     if (s_holds) fprintf(stderr, "[ff2_layers] calm battle start: %u times the map was held still instead of the zoom / mosaic\n", s_holds);
@@ -1667,7 +1691,10 @@ static void BuildField(const Ff2Field *f)
         while (y0 < NL - 1 && (INIDISP(y0) & 0x80)) y0++;
         s_nocam = (TM(y0) & 0x08) != 0;
     }
+    const int sub_lock = s_sub_lock && (s_cur.key[1] >> 31) && s_cur.rigid[0] && s_cur.rigid[1];
+    if (sub_lock) { s_bg_dx[1] = s_bg_dx[0]; s_bg_dy[1] = s_bg_dy[0]; s_bg_follow[1] = 1; ++s_sub_lock_fields; }
     UpdateCamera();
+    if (sub_lock) s_bg_rp[1][0] = s_bg_rp[1][1] = s_bg_rc[1][0] = s_bg_rc[1][1] = 0;
     s_par_ok = s_par_on && !s_nocam && s_cur.rigid[0] && s_cur.rigid[1];
     for (int a = 0; a < 2 && s_par_ok; a++) {
         const double want = (double)s_par[a] * (a ? s_cur.vs[0] : s_cur.hs[0]);
