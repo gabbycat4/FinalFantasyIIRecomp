@@ -448,3 +448,20 @@ Step 5g: CALM MAP FLASHES (FlashHold: on maps a picture 20+ of 255 brighter or d
        the self-check; row "Screen shake" as before). Offline (real code + software GL): Titan's offsets change 0 output
        pixels (Original: 1.2 million values), flash fields never shown. Vertical shakes are not covered (none seen).
        12 menu rows, 24 px apart. Backups /tmp/*.before-calmflash.
+Step 5g RESULT (run-calm2.log, 17242 fields): user "the Exit spell and Titan worked great"; 16 flashes not shown, 18 shake fields
+       put back, WRONG 0. Commit 973c28e. Camera set back to Soft by the user.
+Step 5h: MOON SHIP "SLIDING" (user's 240 fps phone video of the moon map). Seen in the video (frames 340-370): the lowest
+       tile row of the parked ship is off to the left after a stop, then slides into place. Cause: FFMQ's HUD rule in
+       GroupSprites (a sprite that stands still at y >= 176 does not follow the camera); FF2 has no HUD, the ship's tiles
+       straddle that line. Now only in battles. Offline (real code): row y 176 off by 7.0 px walking / 11.75
+       dashing, now 0; the other rows were 0 before. Also affects people at the bottom of towns.
+       Backup /tmp/ff2_layers.c.before-whale. To check next: flying that ship on the moon (FF2_AIR_LOG).
+Step 5h RESULT (run-moon1.log, 9855 fields): user: the parked ship is fixed. NEW: inside the moon ship, walking up and down
+       stutters, left and right is fine (240 fps video).
+Step 5i: CAUSE = my FlashHold of Step 5g. In the video the picture stands still for 4 fields, then jumps 4 px; log: 187 "flashes"
+       in a room without any. v1 measured the brightness on every 4th line and column; on the ship's 4 px stripes that
+       swings with the scroll. v2: every pixel, and a flash also needs a colour change (32+ of the map's 128 colours,
+       screen brightness or colour math registers) - scrolling never changes those. Offline (real code): 4 px
+       stripes scrolling up: v1 held 56 of 110 fields, v2 0; Exit-style flashes all 16 caught by both.
+       LESSON: never sample a picture on a grid to detect changes (SNES art has 4 / 8 / 16 px patterns).
+       Backup /tmp/ff2_layers.c.before-flashfix. Flying the moon ship is still to be checked.

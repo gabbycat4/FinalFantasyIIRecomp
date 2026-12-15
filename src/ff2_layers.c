@@ -888,12 +888,15 @@ static void GroupSprites(const Ff2Field *f)
         if (!s_prev.vis[slot] || abs(dx0) > GLIDE_MAX || abs(dy0) > GLIDE_MAX) {
             s_slot_l[slot][0] = s_slot_l[slot][1] = 0; s_slot_last[slot] = -1000;
             s_slot_wok[slot] = 0;
-            if (y >= 176 && y < NL) continue;                  /* HUD area: as it is */
+            if (s_nocam && y >= 176 && y < NL) continue;       /* (FFMQ: HUD area, as it is) */
             s_slot_group[slot] = (uint8_t)GroupFor(-s_cam_dc[0], -s_cam_dc[1], 0, zero2, zero2);
             continue;
         }
         const int dx = dx0, dy = dy0;
-        const int hud = !dx && !dy && y >= 176 && y < NL;
+        /* Dec 15 (user's 240 fps video: the moon ship "is like sliding"): FFMQ keeps still sprites at y >= 176 out of
+         * the camera (its HUD). FF2 has no HUD: the ship's lowest tile row stood on that line, so after every stop
+         * it jumped to the game's position while the rest of the ship was still settling with the camera. */
+        const int hud = s_nocam && !dx && !dy && y >= 176 && y < NL;
         float lc[2] = {0, 0}, lpv[2] = {lp0, lp1};
         if (hud || (!s_steady && !s_rhythm && !dx && !dy)) {
             s_slot_l[slot][0] = s_slot_l[slot][1] = 0;
@@ -1878,28 +1881,41 @@ static int HoldField(const Ff2Field *f)
  * On a map (not in battle) a picture whose mean brightness differs by 20 or more (of 255) from the last shown
  * one, with no forced blank in between, is not shown: the last picture stays, for 6 fields at most (a lasting
  * change is then accepted once). Doors, menus and battles go through forced blank or fades (a few units per
- * field). FF2_CALM_FLASH=0 = the game's own flashes. */
+ * field). FF2_CALM_FLASH=0 = the game's own flashes.
+ * Dec 15, v2 (user's video: in the moon ship walking up and down stutters): v1 measured every 4th line and
+ * column; on the ship's 4 px stripes that "brightness" swung with the scroll, and the map was shown only every
+ * 4th field. Now every pixel counts, and it is only a flash when the COLOURS changed as well: 32 or more of
+ * the map's 128 colours, the screen brightness, or the colour math - scrolling never does that. */
 static int FlashHold(const Ff2Field *f)
 {
     static double shown = -1;                   /* brightness of the last shown map picture, -1 = none */
+    static uint16_t cg[128];                    /* and its colours and registers */
+    static uint32_t regs;
     if (s_calm_flash < 0) {
         const char *e = getenv("FF2_CALM_FLASH");
         s_calm_flash = !(e && e[0] == '0');
     }
     if (!s_calm_flash || !f || !f->pic || f->visible_lines < NL || g_ram[0x0685]) { shown = -1; s_fhold = 0; return 0; }
     long sum = 0;
-    for (int y = 1; y < NL; y += 4) {
+    for (int y = 0; y < NL; y++) {
         const uint8_t *p = f->pic + (size_t)y * f->pitch;
-        for (int x = 0; x < 256; x += 4) sum += p[x * 4 + 2] * 77 + p[x * 4 + 1] * 150 + p[x * 4] * 29;
+        long row = 0;
+        for (int x = 0; x < 256; x++) row += p[x * 4 + 2] * 77 + p[x * 4 + 1] * 150 + p[x * 4] * 29;
+        sum += row;
     }
-    const double luma = (double)sum / 256.0 / (56 * 64);
-    if (shown >= 0 && s_front >= 0 && fabs(luma - shown) >= 20.0 && s_fhold < 6) {
+    const double luma = (double)sum / 256.0 / (NL * 256);
+    const uint8_t *l = f->lines[NL / 2];
+    const uint32_t now = (uint32_t)l[0] | (uint32_t)(l[60] & 0xbf) << 8 | (uint32_t)(l[44] | l[45] << 8) << 16;
+    int changed = 0;
+    for (int i = 0; i < 128; i++) changed += f->cgram[i] != cg[i];
+    if (shown >= 0 && s_front >= 0 && fabs(luma - shown) >= 20.0 && (changed >= 32 || now != regs) && s_fhold < 6) {
         if (!s_fhold) ++s_flashes;
         ++s_fhold;
         s_prev.ok = 0;
         return 1;
     }
     shown = luma; s_fhold = 0;
+    memcpy(cg, f->cgram, sizeof cg); regs = now;
     return 0;
 }
 static double HoldLight(void) { return s_hold <= 16 ? 1.0 : s_hold >= 40 ? 0.0 : (40 - s_hold) / 24.0; }
