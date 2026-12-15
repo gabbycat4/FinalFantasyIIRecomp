@@ -35,7 +35,7 @@ typedef struct {
 } Row;
 
 static const Row kRows[] = {
-    {"Screen", "Screen", "FF2_SCREEN", "Monitor, or a 60 Hz plasma/CRT TV (fill = bigger, slight shimmer)",
+    {"Screen", "Screen", "FF2_SCREEN", "Monitor, or a 60 Hz plasma or CRT TV (TV fill = bigger)",
      3, {"Monitor", "TV 60 Hz", "TV fill"}, {"monitor", "tv", "tvfill"}, 0, 0},
     {"Pictures/sec", "PicturesPerSecond", "FF2_PPS", "Pictures a second on the monitor (240 for the XG270)",
      3, {"60", "120", "240"}, {"60", "120", "240"}, 2, 0},
@@ -55,9 +55,9 @@ static const Row kRows[] = {
      2, {"On", "Off"}, {"1", "0"}, 0, 1},
     {"Random battles", "RandomBattles", "FF2_ENCOUNTERS", "Fewer = half as many, Rare = about a quarter; not bosses",
      3, {"Normal", "Fewer", "Rare"}, {"100", "50", "25"}, 0, 1},
-    {"Battle speed", "BattleSpeed", "FF2_BATTLE_SPEED", "Battles run faster, menus and sound too; the rest stays normal",
+    {"Battle speed", "BattleSpeed", "FF2_BATTLE_SPEED", "Battles run faster, with their menus and sound",
      3, {"Normal", "2x", "3x"}, {"1", "2", "3"}, 0, 1},
-    {"Dash", "Dash", "FF2_DASH", "Hold the button to walk twice as fast (X = the SNES B button)",
+    {"Dash", "Dash", "FF2_DASH", "Hold the button to walk twice as fast (X = SNES B)",
      4, {"Hold X", "Hold L1", "Hold R1", "Off"}, {"b", "l", "r", "0"}, 0, 1},
 };
 enum { NROWS = (int)(sizeof kRows / sizeof kRows[0]) };
@@ -209,10 +209,12 @@ void Ff2Comfort_AfterConfig(void)
 }
 
 /* ---- panel ------------------------------------------------------------------------------ */
-/* Dec 13: rows that do nothing in TV mode (plasma) are drawn dimmed there. */
+/* Dec 13: rows that do nothing in TV mode (plasma) are drawn dimmed there. Dec 15 (user, on the plasma: choosing
+ * TV 60 Hz did not grey anything out): by the Screen row as it is set NOW, not by the mode the game was started
+ * in; their value reads "monitor only" and the cursor steps over them. */
 static int MonitorOnly(int i)
 {
-    if (!Ff2Screen_TvMode()) return 0;
+    if (!s_val[0]) return 0;                    /* row 0 = Screen: Monitor */
     const char *k = kRows[i].key;
     return !strcmp(k, "PicturesPerSecond") || !strcmp(k, "WholePixels") || !strcmp(k, "StillSoftening");
 }
@@ -232,7 +234,8 @@ static void Draw(void)
         snes_ovl_draw_text(d, PW, PH, 24, y, kRows[i].label,
                            dim ? 0xFF606878u : sel ? 0xFFFFFFFFu : 0xFFC8D0E0u, 2);
         char v[48];
-        snprintf(v, sizeof v, sel ? "< %s >" : "  %s", kRows[i].names[s_val[i]]);
+        if (dim) snprintf(v, sizeof v, "  monitor only");
+        else snprintf(v, sizeof v, sel ? "< %s >" : "  %s", kRows[i].names[s_val[i]]);
         const uint32_t col = dim ? 0xFF606878u : s_val[i] == kRows[i].def ? 0xFF90E090u : 0xFFFFD24Du;
         snes_ovl_draw_text(d, PW, PH, 264, y, v, col, 2);
     }
@@ -240,8 +243,12 @@ static void Draw(void)
     snes_ovl_draw_text(d, PW, PH, 24, 352, r->help, 0xFFC8D0E0u, 1);
     {
         char line[128];
-        if (MonitorOnly(s_sel))
-            snprintf(line, sizeof line, "Monitor only: no effect in TV mode (kept for the monitor).");
+        if (s_sel == 0 && s_val[0] && s_val[0] != s_start_val[0])
+            snprintf(line, sizeof line, "Restart the game to switch. Grey rows: not used on a TV.");
+        else if (s_sel == 0 && s_val[0])
+            snprintf(line, sizeof line, "The grey rows are not used on a TV (kept for the monitor).");
+        else if (r->live && Ff2Screen_TvMode() && !strcmp(r->key, "StillSoftening"))
+            snprintf(line, sizeof line, "Works on the monitor, after you restart the game.");
         else if (!r->live && s_val[s_sel] != s_start_val[s_sel])
             snprintf(line, sizeof line, "Takes effect the next time you start the game.");
         else if (s_from_env[s_sel])
@@ -276,11 +283,11 @@ static void Change(int dir)
 
 static void Move(int dir)
 {
-    s_sel = (s_sel + NROWS + dir) % NROWS;
+    do s_sel = (s_sel + NROWS + dir) % NROWS; while (MonitorOnly(s_sel));
     Draw();
 }
 
-static void Open(void) { s_open = 1; s_primed = 0; s_save_failed = 0; Draw(); }
+static void Open(void) { s_open = 1; s_primed = 0; s_save_failed = 0; if (MonitorOnly(s_sel)) s_sel = 0; Draw(); }
 static int IsOpen(void) { return s_open; }
 static void Close(void) { s_open = 0; }
 

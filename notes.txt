@@ -490,3 +490,7 @@ Dec 15 PHASE 6 Step 1: APPIMAGE. tools/release/make_appimage.sh + packaging/linu
        The user builds it with her Recomp AppImage Builder (finds the project by tools/release/make_appimage.sh: yes), copies
        to PlasmaTVtest/to-plasma, sends it with Warpinator. ~/Projects/PlasmaTestRunner: FF2 entry added (FF2_SCREEN,
        frame_timing.csv, last_run_report.json); run its install.sh again on the plasma PC.
+Dec 15 PLASMA: the AppImage (built with the Recomp AppImage Builder) runs on the plasma PC. User: choosing Screen = TV 60 Hz
+       did not grey out the monitor rows (MonitorOnly looked at the mode the game was STARTED in). Now by the Screen
+       row itself: Pictures/sec, Whole pixels and Still soften turn grey at once, read "monitor only", and the cursor
+       steps over them. (FFMQ's menu has the same.)
