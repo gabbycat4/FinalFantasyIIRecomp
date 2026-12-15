@@ -408,6 +408,22 @@ static void SubBake(const Ff2Field *f, int bg)
             if (!(t[0] & 0x8000)) continue;
             if (bg == 1) s_bgraw[ly][lx] = t[0];
             const uint16_t *u = s_bg[0][ly][lx];       /* BG1 = the sub screen (bg 0: itself) */
+            /* Dec 15 (user: "the water by that pillar ... is flickering a bit"; Baron castle): the water drifts 1 px
+             * per 8 fields and is shown in between, up to 7/8 px off. The texel just behind the pillar's edge then
+             * peeks out - mixed half with the PILLAR above it = a grey line, 7 times a second. Water hidden behind
+             * BG1 is mixed with what lies under the visible water next to it instead (never seen at the field's
+             * own position, so the picture there stays exact). */
+            if (bg == 1 && (u[0] & 0x8000) && (u[1] >> 12) > (t[1] >> 12)) {
+                static const signed char nb[8][2] = {{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,-1},{-1,1},{1,1}};
+                for (int k = 0; k < 8; k++) {
+                    const int nx = lx + nb[k][0], ny = ly + nb[k][1];
+                    if (nx < 0 || nx >= LW || ny < 0 || ny >= LH) continue;
+                    const uint16_t *v = s_bg[0][ny][nx], *w = s_bg[1][ny][nx];
+                    if (!(w[0] & 0x8000) || ((v[0] & 0x8000) && (v[1] >> 12) > (w[1] >> 12))) continue;
+                    u = v;
+                    break;
+                }
+            }
             if (u[0] & 0x8000) t[0] = SubMath(cga, t[0] & 0x7fff, u[0] & 0x7fff, (cga & 0x40) != 0);
             else t[0] = SubMath(cga, t[0] & 0x7fff, fix, 0);
         }

@@ -509,3 +509,11 @@ Step 6a: OPENING FLEET (user's video airshipintroleftairship.mp4): the left one 
        Offline (GroupSprites, made-up flight of 300 fields): ships split in 300 fields -> 0, fleet tiles taken for map objects 900 -> 0; parked hovercraft still on the map.
        Backup /tmp/ff2_layers.c.before-fleet. NOT YET SEEN IN THE GAME.
        Also reported: the castle water by the pillar flickers "a bit, barely noticeable": not looked into yet (A/B with FF2_LAYERS=0).
+Step 6a RESULT (run-fleet1.log): committed by the user (9cf8433).
+Step 6b: WATER AT THE PILLAR (Baron castle, user's save state slot 1 = F2; calm with FF2_LAYERS=0): $0FE4 $51 = BG2 drifts -1 px every 8
+       fields, half and half with BG1. SubBake mixes at the field's position, the rhythm glide shows BG2 up to 7/8 px off: the texel
+       behind the pillar's left edge, mixed with the pillar, peeked out = a grey line 7.5 times a second. Fix in SubBake: BG2 texels
+       hidden behind BG1 are mixed with what lies under the visible water beside them (8 neighbours, left first).
+       Offline (VRAM / CGRAM / OAM / WRAM out of save1.sav, registers of the Kaipo dump, real code, software GL, 240): pixels changed
+       at the snap 1776 (mean 92 of 255) -> 0; the picture at the field's own position unchanged. Also the bridge's edges.
+       Smooth movers can stay On. Backup /tmp/ff2_layers.c.before-pillar. NOT YET SEEN IN THE GAME.
