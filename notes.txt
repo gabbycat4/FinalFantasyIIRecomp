@@ -494,3 +494,18 @@ Dec 15 PLASMA: the AppImage (built with the Recomp AppImage Builder) runs on the
        did not grey out the monitor rows (MonitorOnly looked at the mode the game was STARTED in). Now by the Screen
        row itself: Pictures/sec, Whole pixels and Still soften turn grey at once, read "monitor only", and the cursor
        steps over them. (FFMQ's menu has the same.)
+
+Dec 15 PLASMA RESULT (PlasmaTVtest/FF2-2026-12-15_0523, TV 60 Hz, 246 s, old runner so only game.log): 14482 pictures, 1 per field, 10 over
+       1.5 periods (max 45 ms), 0 audio gaps, WRONG 0 of 12659. Slow spell at fields 6803-6910 (guest up to 36 ms, few interpreted
+       steps; cause not known). No battles in this run: 3x still untested there.
+Dec 15 PAD NOT WORKING on the main PC: started WITH the launcher window, build-port/config.ini still had SourceP1 = 1 (keyboard); the launcher
+       then writes EnableGamepad1/2 = false. Earlier runs skipped the launcher, so it never showed. Set SourceP1 = 2 (gamepad).
+
+Step 6a: OPENING FLEET (user's video airshipintroleftairship.mp4): the left one of the five airships "split in half", its shadow too.
+       Cause: ship x 84: left tiles (84 + 8 - 128 = -36) outside the airship centre box (+-28) = "map objects", moved with the shown
+       view; right tiles (x 92) inside. The fleet: table $00:D972 (x,y: 70/70 64/7c 7c/7c 54/8c 8c/8c), drawn by $00:DD3C into OAM slots
+       0-19, shadows $00:DD8B slots 20-29. In all flight logs (air1-12) the map objects are in slot 125 (parked: 120-127).
+       Fix: slots 0-29 need no centre box (a slot that moves >= 2 px while the view moves still counts as on the map).
+       Offline (GroupSprites, made-up flight of 300 fields): ships split in 300 fields -> 0, fleet tiles taken for map objects 900 -> 0; parked hovercraft still on the map.
+       Backup /tmp/ff2_layers.c.before-fleet. NOT YET SEEN IN THE GAME.
+       Also reported: the castle water by the pillar flickers "a bit, barely noticeable": not looked into yet (A/B with FF2_LAYERS=0).

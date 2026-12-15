@@ -896,7 +896,12 @@ static void GroupSprites(const Ff2Field *f)
         /* Dec 15 (airmoon.log: the moon ship lost its top row in the air): it is 4 x 4 tiles, flies at y 61 and
          * leaves through the top of the screen for space, so its box has no upper end. Parked ships far
          * away can pass through there: they use slots 120-127, the ships one flies 73-113. */
-        const int centre_box = abs(x + 8 - 128) <= 28 && y + 8 <= 160 && (y + 8 >= 72 || (s_whale && slot < 120));
+        /* Dec 15 (user's video of the opening: the left one of the five airships "split in half"): its left tiles at
+         * x 84 lay outside the box = "map objects" that moved with the view, its right tiles at x 92 inside. The
+         * opening's fleet is drawn by $00:D8F3 / $00:DD3C: the ships in slots 0-19, their shadows in 20-29 ($00:DD8B),
+         * x 84..148. No flight log has a map object in those slots, so the box does not apply to them. */
+        const int fleet = slot < 30;
+        const int centre_box = fleet || (abs(x + 8 - 128) <= 28 && y + 8 <= 160 && (y + 8 >= 72 || (s_whale && slot < 120)));
         if (!s_air.on) s_slot_player[slot] = -1;
         else if (vis && s_prev.ok && s_prev.vis[slot] && (s_air.dh || s_air.dv)) {
             const int sdx = abs(Wrap(x - s_prev.x[slot], 512)), sdy = abs(Wrap(y - s_prev.y[slot], 256));
