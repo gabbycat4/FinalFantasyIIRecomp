@@ -68,7 +68,9 @@ static int s_valid;                 /* this field's layers passed the self-check
 typedef struct {
     Texel bg[3][LH][LW], obj[LH][LW], grp[MAX_GROUPS][LH][LW], backdrop[NL][256];
     uint32_t overlay[NL][256], lut[32768];
-    uint16_t m7vram[0x8000], m7cgram[256];   /* FF2 airship: the Mode 7 plane + palette of this field */
+    /* FF2 airship: this field's Mode 7 plane, palette and zoom, laid out as the engine's MODE7 layer
+     * wants it (opengl.h): VRAM, CGRAM at 0x8000, zoom x16 at 0x8100, previous zoom at 0x8200 */
+    uint16_t m7[0x8300];
     int lut_bright;
     unsigned long long lut_version;
 } Bank;
@@ -98,6 +100,7 @@ static int s_steady = -1, s_rhythm = -1;
 static int s_grp_hud[MAX_GROUPS];
 static int s_grp_y[MAX_GROUPS], s_grp_x[MAX_GROUPS];   /* FF2 airship: a group's screen centre */
 static int s_grp_air[MAX_GROUPS];   /* FF2 airship: a map sprite's own group (placed by AirProject) */
+static int s_grp_size[MAX_GROUPS];  /* its size in px; its art is at the top left of s_grp (AirArt) */
 static signed char s_slot_player[128];  /* FF2 airship: 1 = the player's airship (stays put while the view moves), 0 = on the map, -1 = not known */
 static float s_grp_lp[MAX_GROUPS][2], s_grp_lc[MAX_GROUPS][2];
 static float s_cam_lag_prev[2], s_cam_lag_cur[2];   /* shown - real camera, previous / this field */
@@ -452,38 +455,85 @@ typedef struct {
     int a[NL];                  /* zoom per drawn line (0 = blank line) */
     int ph, pv, pa[NL];         /* the previous field's scroll and zoom (prev_ok) */
     int px0, py0;               /* the previous field's centre */
+    float za[NL];               /* SHOWN zoom per line at this field (AIR HEIGHT / SmoothZoom) */
+    float pza[NL], rza[NL];     /* shown zoom at the previous field; the game's own zoom, smooth */
+    double hv;                  /* shown height change this field (64 = ground to full height) */
     int dh, dv;                 /* real move since the previous field (wrapped) */
     double lag[2], plag[2];     /* AIR CAMERA: shown - real, this / previous field (map px) */
     double speed;               /* shown speed this field (map px per field, larger axis) */
 } AirParams;
 static AirParams s_air, s_air_last;
-static unsigned long long s_air_fields;
+static unsigned long long s_air_fields, s_air_gpu_pictures;
 static int Sext13(int v) { return ((int16_t)(v << 3)) >> 3; }
 static int AirClip(int c) { return (c & 0x2000) ? (c | ~1023) : (c & 1023); }
 /* FF2 airship: where a point of the map shown at screen (x, y) by this field appears when the view is
  * shifted by (sx, sy) map px - the perspective projection, so map sprites stay on their spot. */
-static double AirMapY(const AirParams *A, double y, int cv)
+static int s_air_hd;            /* this picture's airship view is drawn by the graphics card (Submit) */
+static double s_air_t = 1;      /* this picture's t */
+static double ZoomAt(const AirParams *A, int y, int game)
+{
+    if (!s_air_hd) return A->a[y];
+    return game ? A->rza[y] : A->pza[y] * (1.0 - s_air_t) + A->za[y] * s_air_t;
+}
+/* AIR HEIGHT (Dec 15, user: "really blurry when you land the ship and when you go into the sky"): taking
+ * off and landing, the game changes the zoom table only every 4th field (4 height steps of 64 at once:
+ * 15 jumps a second, up to 12 % of scale at the horizon), and rounds it down to steps of 8. Every table
+ * recorded is 256 + n/64 x (full - 256) rounded down, n a multiple of 4; the airship rises 1 px per 4
+ * steps, every 4 fields (12 of 12 ramps). So: read n from the top line, spread each jump over its 4
+ * fields (T), let the shown height follow T with an eased speed (as the air camera), and draw the zoom
+ * from the curve. After landing the view is drawn this way until the shown height is 0 as well. */
+static double AirFull(int y)    /* full height; cubic fit to the game's table, within 2.2 of every line */
+{
+    const double q = y / 224.0;
+    return 766.127 + q * (-600.636 + q * (296.419 - 80.543 * q));
+}
+static double s_ht, s_he, s_hv;     /* T, the shown height, its speed (steps per field) */
+static int s_h_model;               /* the last field's zoom followed the curve */
+static float s_zlast[NL];           /* the last field's shown zoom (valid when that field was mode 7) */
+/* n of this field's table, or -1 when it is not on the curve. */
+static double AirHeight(const Ff2Field *f);
+/* Dec 15: FF2's zoom table goes 768 -> 384 in steps of 4, so the map advances very unevenly from line to
+ * line (0.1 and 1.5 map px side by side near the bottom). Hidden at native size; at output resolution it
+ * would show as bands. A straight line fitted through the 12 lines each side (triangle weights) gives the
+ * curve behind the steps. A line more than 6 from its fit (a real jump) keeps its own zoom. */
+static void SmoothZoom(AirParams *A)
+{
+    for (int y = 0; y < NL; y++) {
+        A->za[y] = (float)A->a[y];
+        if (!A->a[y]) continue;
+        double s0 = 0, s1 = 0, s2 = 0, t0 = 0, t1 = 0;
+        for (int k = -12; k <= 12; k++) {
+            if (y + k < 0 || y + k >= NL || !A->a[y + k]) continue;
+            const double w = 13 - abs(k), v = A->a[y + k];
+            s0 += w; s1 += w * k; s2 += w * k * k; t0 += w * v; t1 += w * v * k;
+        }
+        const double det = s0 * s2 - s1 * s1;
+        const double fit = det > 1e-6 ? (t0 * s2 - t1 * s1) / det : t0 / s0;
+        if (fabs(fit - A->a[y]) <= 6.0) A->za[y] = (float)fit;
+    }
+}
+static double AirMapY(const AirParams *A, double y, int cv, int game)
 {
     int y0 = (int)floor(y); if (y0 < 0) y0 = 0; if (y0 > NL - 2) y0 = NL - 2;
     const double f = y - y0;
-    const int a0 = A->a[y0] > 0 ? A->a[y0] : 256, a1 = A->a[y0 + 1] > 0 ? A->a[y0 + 1] : a0;
+    const double a0 = A->a[y0] > 0 ? ZoomAt(A, y0, game) : 256, a1 = A->a[y0 + 1] > 0 ? ZoomAt(A, y0 + 1, game) : a0;
     const double m0 = a0 * (double)(y0 + 1 + cv) / 256.0, m1 = a1 * (double)(y0 + 2 + cv) / 256.0;
     return m0 + (m1 - m0) * f;
 }
-static double AirZoom(const AirParams *A, double y)
+static double AirZoom(const AirParams *A, double y, int game)
 {
     int yi = (int)floor(y + 0.5); if (yi < 0) yi = 0; if (yi > NL - 1) yi = NL - 1;
-    return A->a[yi] > 0 ? A->a[yi] : 256;
+    return A->a[yi] > 0 ? ZoomAt(A, yi, game) : 256;
 }
 static void AirProject(const AirParams *A, double x, double y, double sx, double sy, double *ox, double *oy)
 {
     const int ch = AirClip(A->h - A->x0), cv = AirClip(A->v - A->y0);
-    const double my = AirMapY(A, y, cv) - sy;              /* the map row, in the shifted view's terms */
+    const double my = AirMapY(A, y, cv, 1) - sy;              /* the map row, in the shifted view's terms */
     double lo = -32, hi = NL + 32;                         /* AirMapY grows with y: bisect */
-    for (int i = 0; i < 40; i++) { const double mid = (lo + hi) / 2; if (AirMapY(A, mid, cv) < my) lo = mid; else hi = mid; }
+    for (int i = 0; i < 40; i++) { const double mid = (lo + hi) / 2; if (AirMapY(A, mid, cv, 0) < my) lo = mid; else hi = mid; }
     const double y1 = (lo + hi) / 2;
-    const double mx = AirZoom(A, y) * (x + ch) / 256.0 - sx;
-    const double x1 = mx * 256.0 / AirZoom(A, y1) - ch;
+    const double mx = AirZoom(A, y, 1) * (x + ch) / 256.0 - sx;
+    const double x1 = mx * 256.0 / AirZoom(A, y1, 0) - ch;
     *ox = x1 - x; *oy = y1 - y;
 }
 
@@ -509,6 +559,34 @@ static void AirRow(const uint16_t *vram, const uint16_t *cgram, int line, int a,
     }
 }
 
+static double AirHeight(const Ff2Field *f)
+{
+    const int y0 = FirstVisible(f);
+    if (y0 > 2) return -1;
+    const double n = (M7(y0, 0) - 256) / 8.0;
+    if (n < 0 || n > 64) return -1;
+    for (int y = y0; y < NL; y++)
+        if (!(INIDISP(y) & 0x80) && fabs(256 + n / 64.0 * (AirFull(y) - 256) - M7(y, 0)) > 10.0) return -1;
+    return n;
+}
+/* One field of the shown height; cont = the previous field was mode 7 too (else start at n). */
+static void AirHeightStep(double n, int cont)
+{
+    if (n < 0) { s_h_model = 0; s_hv = 0; return; }
+    if (!cont || !s_h_model) { s_ht = s_he = n; s_hv = 0; s_h_model = 1; return; }
+    const double dn = n - s_ht;
+    s_ht += dn > 1 ? 1 : dn < -1 ? -1 : dn;
+    if (s_ease <= 0) { s_hv = s_ht - s_he; s_he = s_ht; return; }
+    const double acc = s_ease >= 2 ? 0.125 : 0.25, d = s_ht - s_he, ad = fabs(d);
+    const double vt = (d >= 0 ? 1 : -1) * acc * (-1.0 + sqrt(1.0 + 8.0 * ad / acc)) / 2.0;
+    double w = vt;
+    if (w > s_hv + acc) w = s_hv + acc;
+    if (w < s_hv - acc) w = s_hv - acc;
+    if (ad <= acc && fabs(s_hv) <= acc) w = d;
+    s_hv = w; s_he += w;
+    if (s_he < 0) { s_he = 0; s_hv = 0; }
+}
+
 static void BuildBg(const Ff2Field *f, int bg)
 {
     memset(s_bg[bg], 0, sizeof s_bg[bg]);
@@ -520,6 +598,17 @@ static void BuildBg(const Ff2Field *f, int bg)
         const int y0 = FirstVisible(f);
         int flat = 1;
         for (int y = 0; y < NL; y++) if (!(INIDISP(y) & 0x80) && M7(y, 0) != 256) flat = 0;
+        const int cont = s_prev.ok && (s_prev.key[0] == 1u << 30 || s_prev.key[0] == 1u << 29);
+        const double hn = AirHeight(f);
+        AirHeightStep(hn, cont);
+        /* landed, but the shown view is still coming down: keep drawing it as the airship view */
+        if (flat && cont && s_air_last.on && s_h_model && s_he > 0.02 &&
+            Sext13(M7(y0, 6)) - Sext13(M7(y0, 4)) == s_air_last.h - s_air_last.x0 &&
+            Sext13(M7(y0, 7)) - Sext13(M7(y0, 5)) == s_air_last.v - s_air_last.y0) flat = 0;
+        else if (flat) {
+            if (s_h_model) { s_ht = s_he = 0; s_hv = 0; }
+            for (int y = 0; y < NL; y++) s_zlast[y] = 256;
+        }
         if (!flat) {
             /* AIRSHIP: per-line zoom; built at the field's own position (screen part only, no
              * camera) for the self-check; the pictures are drawn by Submit with AirRow. */
@@ -580,8 +669,26 @@ static void BuildBg(const Ff2Field *f, int bg)
                 }
                 if (acc0 <= 0 && s_air.prev_ok) s_air.speed = abs(s_air.dh) > abs(s_air.dv) ? abs(s_air.dh) : abs(s_air.dv);
             }
-            memcpy(s_build->m7vram, f->vram, sizeof s_build->m7vram);
-            memcpy(s_build->m7cgram, f->cgram, sizeof s_build->m7cgram);
+            if (s_h_model) {
+                for (int y = 0; y < NL; y++) {
+                    s_air.za[y] = (float)(256 + s_he / 64.0 * (AirFull(y) - 256));
+                    s_air.rza[y] = (float)(256 + hn / 64.0 * (AirFull(y) - 256));
+                }
+                s_air.hv = s_hv;
+            } else {
+                SmoothZoom(&s_air);
+                memcpy(s_air.rza, s_air.za, sizeof s_air.rza);
+                s_air.hv = 0;
+            }
+            memcpy(s_air.pza, cont ? s_zlast : s_air.za, sizeof s_air.pza);
+            memcpy(s_zlast, s_air.za, sizeof s_zlast);
+            memcpy(s_build->m7, f->vram, sizeof f->vram);
+            memcpy(s_build->m7 + 0x8000, f->cgram, sizeof f->cgram);
+            for (int y = 0; y < 256; y++) {
+                const int on = y < NL && s_air.a[y];
+                s_build->m7[0x8100 + y] = on ? (uint16_t)fmin(s_air.za[y] * 16.0 + 0.5, 65535.0) : 0;
+                s_build->m7[0x8200 + y] = on ? (uint16_t)fmin(s_air.pza[y] * 16.0 + 0.5, 65535.0) : 0;
+            }
             int any = 0;
             for (int sy = 0; sy < NL; sy++) {
                 if (!s_air.a[sy]) continue;
@@ -727,19 +834,25 @@ static void GroupSprites(const Ff2Field *f)
         /* Dec 14 (air3.log: the hovercraft parked next to the stopped airship sat inside the centre box and
          * was taken for the airship): a slot that stays put on screen while the view moves is the player's
          * airship; one that moves is on the map. The centre box only decides before the first move. */
+        /* Dec 15 (user: "one tile down and the hovercraft gets bigger"): near the horizon things on the map
+         * move only 0-1 px per field, which looked like staying put. The player's airship is always in the
+         * centre box (112..120, 96..120 in every log), so anything outside it is on the map. */
+        const int centre_box = abs(x + 8 - 128) <= 28 && y + 8 >= 72 && y + 8 <= 160;
         if (!s_air.on) s_slot_player[slot] = -1;
         else if (vis && s_prev.ok && s_prev.vis[slot] && (s_air.dh || s_air.dv)) {
             const int sdx = abs(Wrap(x - s_prev.x[slot], 512)), sdy = abs(Wrap(y - s_prev.y[slot], 256));
-            if (!sdx && sdy <= 1) s_slot_player[slot] = 1;        /* (a 1 px bob is allowed) */
+            if (!sdx && sdy <= 1 && centre_box) s_slot_player[slot] = 1;        /* (a 1 px bob is allowed) */
             else if (sdx + sdy >= 2) s_slot_player[slot] = 0;
         } else if (!vis) s_slot_player[slot] = -1;
-        const int centre_box = abs(x + 8 - 128) <= 28 && y + 8 >= 72 && y + 8 <= 160;
-        const int player = s_slot_player[slot] == 1 || (s_slot_player[slot] < 0 && centre_box);
-        if (s_air.on && vis && y < NL && !player) {
+        const int player = centre_box && s_slot_player[slot] != 0;
+        if (s_air.on && vis && !player) {
             s_slot_l[slot][0] = s_slot_l[slot][1] = 0; s_slot_last[slot] = -1000; s_slot_wok[slot] = 0;
             if (s_ngrp < MAX_GROUPS) {
                 const int g = s_ngrp++;
                 s_grp_dx[g] = s_grp_dy[g] = 0; s_grp_hud[g] = 0; s_grp_air[g] = 1;
+                /* Dec 15 (air1-3.log): the sprite's CENTRE is the point that stays on one map spot */
+                s_grp_size[g] = size;
+                s_grp_x[g] = x + size / 2; s_grp_y[g] = (y < NL ? y : y - 256) + size / 2;
                 s_grp_lp[g][0] = s_grp_lp[g][1] = s_grp_lc[g][0] = s_grp_lc[g][1] = 0;
                 s_slot_group[slot] = (uint8_t)g;
             }
@@ -890,8 +1003,35 @@ static void WadeBake(const Ff2Field *f)
     if (n) { s_wade_px += n; s_wade_fields++; }
 }
 
+/* FF2 airship (Dec 15): a map sprite's whole art at the top left of its group's texture, not cut at the
+ * screen edges (Submit places and sizes it). No colour math: FF2's airship fields have none. */
+static void AirArt(const Ff2Field *f, int slot, int g)
+{
+    const int y0 = FirstVisible(f), size = s_grp_size[g], a1 = f->oam[slot * 2 + 1];
+    const uint8_t obsel = OBSEL(y0);
+    const unsigned adr1 = (unsigned)(obsel & 7) << 13, adr2 = adr1 + ((unsigned)((obsel & 0x18) + 8) << 9);
+    const unsigned objadr = (a1 & 0x100) ? adr2 : adr1, palbase = 0x80 + 16 * ((a1 >> 9) & 7);
+    for (int y = 0; y < size; y++) {
+        const int row = (a1 & 0x8000) ? size - 1 - y : y;
+        for (int x = 0; x < size; x++) {
+            const int col = (a1 & 0x4000) ? size - 1 - x : x, bit = 7 - (col & 7);
+            const int tile = ((((a1 & 0xff) >> 4) + (row >> 3)) << 4 & 0xf0) | (((a1 & 0xf) + (col >> 3)) & 0xf);
+            const unsigned a = (objadr + (unsigned)tile * 16 + (row & 7)) & 0x7fff;
+            const unsigned p = f->vram[a], q = f->vram[(a + 8) & 0x7fff];
+            const unsigned c = ((p >> bit) & 1) | ((p >> (8 + bit)) & 1) << 1 |
+                               ((q >> bit) & 1) << 2 | ((q >> (8 + bit)) & 1) << 3;
+            if (!c) continue;
+            s_grp[g][y][x][0] = (uint16_t)((f->cgram[palbase + c] & 0x7fff) | 0x8000);
+            s_grp[g][y][x][1] = (uint16_t)(kObjDepth[(a1 >> 12) & 3] << 12 | slot);
+        }
+    }
+}
+
 static void BuildObj(const Ff2Field *f, int what)
 {
+    if (what & 2)
+        for (int slot = 0; slot < 128; slot++)
+            if (s_grp_air[s_slot_group[slot]]) AirArt(f, slot, s_slot_group[slot]);
     static const uint8_t sizes[8][2] = {{8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{16,32},{16,32}};
     if (what & 1) memset(s_obj, 0, sizeof(Texel) * LH * LW);
     const int nolimits = (f->render_flags & 8) != 0;    /* kPpuRenderFlags_NoSpriteLimits */
@@ -951,7 +1091,7 @@ static void BuildObj(const Ff2Field *f, int what)
                         s_obj[sy + MARGIN][sx + MARGIN][0] = t0;
                         s_obj[sy + MARGIN][sx + MARGIN][1] = t1;
                     }
-                    if (what & 2) {
+                    if ((what & 2) && !s_grp_air[s_slot_group[idx >> 1]]) {
                         Texel *g = &s_grp[s_slot_group[idx >> 1]][sy + MARGIN][sx + MARGIN];
                         (*g)[0] = t0; (*g)[1] = t1;
                     }
@@ -1147,7 +1287,8 @@ static void Report(void)
                 s_steady_fields, s_rhythm_slots, s_trail_copies);
     if (s_calm_shake > 0)
         fprintf(stderr, "[ff2_layers] calm shake: %u battle background shake moves not shown\n", s_shake_moves);
-    fprintf(stderr, "[ff2_layers] world map (flat mode 7) fields built as BG1: %llu; airship (per-line zoom) fields: %llu\n", s_m7_fields, s_air_fields);
+    fprintf(stderr, "[ff2_layers] world map (flat mode 7) fields built as BG1: %llu; airship (per-line zoom) fields: %llu (%llu pictures at output resolution)\n",
+            s_m7_fields, s_air_fields, s_air_gpu_pictures);
     fprintf(stderr, "[ff2_layers] sub-screen colour math (town water) baked into BG2: %llu fields; wading sprites: %llu pixels in %llu fields\n",
             s_submath_fields, s_wade_px, s_wade_fields);
     if (s_helper_ok > 0)
@@ -1430,6 +1571,7 @@ static void BuildField(const Ff2Field *f)
                 sum[g] += y + 8; sumx[g] += s_cur.x[slot] + 8; cnt[g]++;
             }
             for (int g = 0; g < s_ngrp; g++) {
+                if (s_grp_air[g]) continue;          /* set by GroupSprites */
                 int y = cnt[g] ? sum[g] / cnt[g] : NL / 2;
                 s_grp_y[g] = y < 0 ? 0 : y >= NL ? NL - 1 : y;
                 s_grp_x[g] = cnt[g] ? sumx[g] / cnt[g] : 128;
@@ -1493,7 +1635,7 @@ typedef struct {
     float bg_rp[3][2], bg_rc[3][2];
     float lag_prev[2], lag_cur[2];
     float cam_speed;                 /* shown camera move this field (px, larger axis) */
-    int ngrp, grp_dx[MAX_GROUPS], grp_dy[MAX_GROUPS], grp_hud[MAX_GROUPS], grp_y[MAX_GROUPS], grp_x[MAX_GROUPS], grp_air[MAX_GROUPS];
+    int ngrp, grp_dx[MAX_GROUPS], grp_dy[MAX_GROUPS], grp_hud[MAX_GROUPS], grp_y[MAX_GROUPS], grp_x[MAX_GROUPS], grp_air[MAX_GROUPS], grp_size[MAX_GROUPS];
     float grp_lp[MAX_GROUPS][2], grp_lc[MAX_GROUPS][2];
     AirParams air;                   /* FF2 airship (air.on): drawn per picture by AirPicture */
 } Pub;
@@ -1529,7 +1671,7 @@ static void Publish(int b)
     if (s_air.on) {
         /* still softening: the airship's SHOWN speed as a share of full speed (8 map px), so the
          * softening fades over the same ease as the view (not at the first moving field) */
-        const float sp = (float)(s_air.speed / 8.0);
+        const float sp = (float)fmax(s_air.speed / 8.0, fabs(s_air.hv));   /* (+ taking off, landing) */
         P->cam_speed = sp;
     }
     /* FF2_AIR_LOG=<file>: one line per airship field (debugging the air camera and map sprites) */
@@ -1542,9 +1684,9 @@ static void Publish(int b)
             if (pth && *pth) alog = fopen(pth, "w");
         }
         if (alog) {
-            fprintf(alog, "F %u prev %d c %d,%d mv %d,%d lag %.2f,%.2f plag %.2f,%.2f sp %.2f ngrp %d |",
+            fprintf(alog, "F %u prev %d c %d,%d mv %d,%d lag %.2f,%.2f plag %.2f,%.2f sp %.2f h %.2f v %.3f ngrp %d |",
                     s_fieldno, s_air.prev_ok, s_air.x0, s_air.y0, s_air.dh, s_air.dv, s_air.lag[0], s_air.lag[1],
-                    s_air.plag[0], s_air.plag[1], s_air.speed, s_ngrp);
+                    s_air.plag[0], s_air.plag[1], s_air.speed, s_he, s_hv, s_ngrp);
             for (int g = 0; g < s_ngrp; g++)
                 fprintf(alog, " g%d d%d,%d hud%d at%d,%d lp%.1f,%.1f lc%.1f,%.1f;", g, s_grp_dx[g], s_grp_dy[g],
                         s_grp_hud[g], s_grp_x[g], s_grp_y[g], s_grp_lp[g][0], s_grp_lp[g][1], s_grp_lc[g][0], s_grp_lc[g][1]);
@@ -1560,6 +1702,7 @@ static void Publish(int b)
     for (int g = 0; g < s_ngrp; g++) {
         P->grp_dx[g] = s_grp_dx[g]; P->grp_dy[g] = s_grp_dy[g]; P->grp_hud[g] = s_grp_hud[g];
         P->grp_y[g] = s_grp_y[g]; P->grp_x[g] = s_grp_x[g]; P->grp_air[g] = s_grp_air[g];
+        P->grp_size[g] = s_grp_size[g];
         for (int a = 0; a < 2; a++) { P->grp_lp[g][a] = s_grp_lp[g][a]; P->grp_lc[g][a] = s_grp_lc[g][a]; }
     }
 }
@@ -1665,15 +1808,33 @@ static void Submit(const Pub *P, double t)
             sx = -A->dh * u + A->plag[0] * u + A->lag[0] * t;
             sy = -A->dv * u + A->plag[1] * u + A->lag[1] * t;
         }
+        static int s_air_gpu = -1;
+        if (s_air_gpu < 0) {
+            const char *e = getenv("FF2_AIR_GPU");
+            s_air_gpu = !(e && e[0] == '0') && snesrecomp_gpu_layers_mode7();
+            fprintf(stderr, "[ff2_layers] airship view drawn %s (FF2_AIR_GPU=0 = native size, as before Dec 15)\n",
+                    s_air_gpu ? "at output resolution on the graphics card" : "at native size on the CPU");
+        }
+        s_air_hd = s_air_gpu; s_air_t = t;
+        if (s_air_hd) {
+            static SnesGpuMode7View view;
+            view.center_x = AirClip(A->h - A->x0); view.center_y = AirClip(A->v - A->y0);
+            view.org_x = (float)((A->x0 & 1023) + sx); view.org_y = (float)((A->y0 & 1023) + sy);
+            view.t = (float)t; view.lines = NL; view.depth = 3 << 12 | 0xfff;
+            SnesGpuLayer L = {B->m7, 128, 131, 128, 6u, P->version, kSnesGpuLayerMode7, 0, 0, 0, 0, 0, 0, &view};
+            layers[n++] = L;
+            ++s_air_gpu_pictures;
+        } else {
         const int sxq = (int)floor(sx * 256.0 + 0.5), syq = (int)floor(sy * 256.0 + 0.5);
         for (int y = 0; y < NL; y++) {
             int a = A->a[y];
             if (!a) { memset(pic[y], 0, sizeof pic[y]); continue; }
             if (A->prev_ok && A->pa[y] > 0 && t < 1.0) a = (int)floor(A->pa[y] * u + a * t + 0.5);
-            AirRow(B->m7vram, B->m7cgram, y + 1, a, A->h, A->v, A->x0, A->y0, sxq, syq, pic[y]);
+            AirRow(B->m7, B->m7 + 0x8000, y + 1, a, A->h, A->v, A->x0, A->y0, sxq, syq, pic[y]);
         }
         SnesGpuLayer L = {pic, 256, NL, 256, 1u, ++ver + (1ull << 62), kSnesGpuLayerScene, 0, 0, 0, 0, 0, 0};
         layers[n++] = L;
+        }
         if (t < 1.0 && A->prev_ok) moved = 1;
     }
     for (int bg = 0; bg < 3; bg++) {
@@ -1711,7 +1872,24 @@ static void Submit(const Pub *P, double t)
             }
             double ox, oy;
             AirProject(A, P->grp_x[g], P->grp_y[g], sx, sy, &ox, &oy);
-            vx = ox; vy = oy;
+            /* Dec 15 (user: "when you fly away from the hovercraft it gets bigger"): the game draws it 8x8 at
+             * every distance while the map shrinks toward the horizon. It stands for one 16x16 map
+             * tile, so its size follows the zoom at the line where it is shown (512 = the game's size). */
+            const double px = P->grp_x[g] + ox, py = P->grp_y[g] + oy;
+            /* only a sprite on its own: tiles side by side are one bigger object (the airship is 4),
+             * and sizing each about its own centre would pull them apart */
+            int alone = P->grp_size[g] == 8;
+            for (int k = 0; k < P->ngrp; k++) {
+                const int ax = abs(P->grp_x[k] - P->grp_x[g]), ay = abs(P->grp_y[k] - P->grp_y[g]);
+                if (k != g && P->grp_air[k] && ax <= 8 && ay <= 8 && !(ax & 7) && !(ay & 7)) alone = 0;
+            }
+            const double z = s_air_hd && alone ? 512.0 / AirZoom(A, py, 0) : 1.0;
+            const double half = P->grp_size[g] * z / 2.0;
+            SnesGpuLayer o = {B->grp[g], P->grp_size[g], P->grp_size[g], LW, 8u + (unsigned)g, P->version,
+                              kSnesGpuLayerSprite, OffF(px - half), OffF(py - half), 0, 0, 0, 0, NULL, (float)z};
+            layers[n++] = o;
+            moved = 1;
+            continue;
         }
         const int ox = OffF(vx), oy = OffF(vy);
         moved |= ox || oy;
@@ -1747,7 +1925,9 @@ static void Submit(const Pub *P, double t)
                         "FF2_STILL_SOFT_RADIUS=1..4)\n", (int)(s_still * 100.0f + 0.5f), s_still_r);
     }
     {
-        float sp = P->cam_on ? P->cam_speed : 0.0f;
+        /* FF2 airship: BG1 is not rigid there, so cam_on is 0, but cam_speed is the air camera's
+         * speed (Publish). Dec 15: it was ignored = full softening at every speed. */
+        float sp = P->cam_on || P->air.on ? P->cam_speed : 0.0f;
         if (sp > 1) sp = 1;
         frame.soften = Ff2Screen_TvMode() ? 0.0f : s_still * (1.0f - sp);   /* LED only */
         frame.soften_radius = s_still_r;

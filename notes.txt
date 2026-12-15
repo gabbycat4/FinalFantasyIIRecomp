@@ -293,3 +293,55 @@ Step 2i RESULT (run-air8.log): user "it's fixed, it looks great" - the hovercraf
 Dec 14 ~03:00 END OF SESSION. Handoff: ~/Projects/FF2_HANDOFF_Dec14_2026.txt (state, how to test, next steps:
        1 airship at output resolution (GPU mode 7 layer, the tree flash), 2 the 'not mode 1 1938' refusals,
        3 plasma performance, 4 reduced encounters, 5 rest of Phase 5, 6 release; lessons of the night).
+
+Dec 15 NEXT STEPS 1 (airship start/stop flash over dense trees)
+Measured offline (tools/ff2_airflicker.py build-port/dump2, field 2385 = the most detailed airship dump (MOUNTAINS, not trees), view eased
+       0 -> 3 map px/field, 4 pictures per field, the move removed): brightness flicker IN PLACE (std, 0-255)
+       top/middle/bottom of the screen: native x4 (now) 18.0/14.0/13.8; output resolution, nearest 5.1/3.6/3.4;
+       output resolution, area sampling 1.6/1.3/1.2. The total change per picture is already even at native
+       resolution, so it is not uneven hops alone: at zoom 1.5-3 the native picture also skips map pixels and shows
+       different ones as it moves (the trees sparkle). -> build the GPU layer WITH area sampling (Step 3b).
+Step 3a: BUG found: still softening ignored the airship's speed (Submit used cam_speed only with cam_on, which is 0 on
+       airship fields because BG1 is not rigid) -> always the full 40%, also at full speed. Now it fades with the
+       air camera's speed as Step 2c intended. One line in Submit(). Backup /tmp/ff2_layers.c.before-airsoft.
+Step 3a RESULT (run-air9.log, 8608 fields, 7659 airship, built 7982 exact, WRONG 0, 1 audio gap): user "flying left and
+       right slightly worse, harsh no matter which way; the flash is there, the trees almost blur together; water and
+       the rest better; trees worst, mountains next". Refused "not mode 1" only 350 with 7659 airship fields
+       -> no sign of refused airship fields (NEXT STEPS 2).
+Step 3b: AIRSHIP ON THE GRAPHICS CARD. Engine opengl.c/.h: layer kind kSnesGpuLayerMode7 (128x131 RG16UI texture =
+       VRAM + CGRAM + zoom x16 of this and the previous field, uploaded once per field, 67 KB), per picture only
+       uniforms (SnesGpuMode7View: centre, view shift, t); each output pixel = the average of the map pixels under
+       it. snesrecomp_gpu_layers_mode7() = 0 when the shader fails -> CPU AirRow as before. ff2_layers.c: Submit uses
+       it; FF2_AIR_GPU=0 = the old native-size picture (A/B). SmoothZoom(): the game's zoom table goes in steps of 4,
+       so neighbour lines advance 0.08 and 1.53 map px; smoothed (largest change between lines 0.05) so it
+       does not show as bands. AirProject uses the same smoothed zoom. The self-check still checks the native field.
+       Tested offline with the real opengl.c + ff2_layers.c on a software GL 4.5: flicker in place top/mid/bottom
+       trees (field 840) 14.8/13.4/12.6 -> 1.4/1.2/1.2; mountains (2385) 19.8/16.4/15.7 -> 1.9/1.6/1.4; 0 GL errors.
+       Backups /tmp/ff2_layers.c.before-airgpu, /tmp/opengl.[ch].before-m7.
+Step 3b RESULT (run-air10.log, 12211 fields, 11319 airship, 45270 pictures at output resolution): built 11746 exact, WRONG 0,
+       0 audio gaps, 4 pictures per field 12086. User: "absolutely, unbelievably amazing ... flying left, right, up and
+       down it looks incredible". One thing: the parked hovercraft "gets bigger" when flying away.
+Step 3c: hovercraft size. The game draws it as ONE 8x8 sprite (slot 125) at every distance; its CENTRE (x+4, y+4) stays on
+       one map point at all distances (air1-3.log: 360, 812 within 1-2 px), one 16 px map tile. Now sized by
+       512 / zoom at its line (0.67 at the horizon .. 1.3 at the bottom). Engine: SnesGpuLayer.zoom (sprites, 0 = 1:1).
+       ff2_layers.c: map sprites get their own small texture (AirArt: whole art, not cut at the screen top), also when
+       partly above the top; centre = x + size/2 (was +8). Only a sprite standing alone is sized (the airship's 4
+       tiles never; tested by forcing the mistake: 0 pixels changed). FF2_AIR_GPU=0 keeps the game's size.
+       Backups /tmp/ff2_layers.c.before-airsize, /tmp/opengl.c.before-zoom.
+       GitHub text for the airship: docs/github-airship.md (feature line + section).
+Step 3c RESULT (run-air11.log, 6967 fields, 4679 airship, 5989 built exact, WRONG 0): user: hovercraft right mostly, but "one
+       tile down and it gets bigger, kind of only in that area"; and "really blurry when you land the ship and when you
+       go into the sky, before it goes back to normal".
+Measured: taking off / landing the game changes the zoom table only every 4th field (12 of 12 ramps in air1-4.log: the
+       airship rises 1 px every 4 fields; every dump is 256 + n/64 x (full - 256) rounded down to 8, n a multiple of
+       4) = 15 jumps a second, up to 12 % of scale at the top of the screen; about 66 fields each way.
+Step 3d: (1) AIR HEIGHT (ff2_layers.c AirHeight/AirHeightStep): n read from the top line, each jump spread over its 4
+       fields, the shown height eased (Soft 8 fields), zoom drawn from a cubic of the full table (AirFull); after
+       landing the airship view stays on until the shown height is 0 too (~6 fields), then the flat map; still
+       softening fades while the height moves. A table not on the curve (> 10 off) = the game's own zoom, as before.
+       (2) hovercraft: near the horizon it moves 0-1 px per field = was taken for the player's airship (s_slot_player).
+       The player's airship is always in the centre box (112..120, 96..120): outside it = on the map.
+       Map sprites are projected from the game's zoom (rza) to the shown zoom. FF2_AIR_LOG has h (height) and v.
+       Offline flight (real code, ground - sky - ground), change per picture at 240: take-off before median 0, max
+       29.8; now 3.8..14.2 (median 13.8); landing before 0 / 39.1, now 2.8..14.2 (median 13.7).
+       Backup /tmp/ff2_layers.c.before-airheight.
