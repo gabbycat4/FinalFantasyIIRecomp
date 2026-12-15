@@ -479,3 +479,14 @@ Step 5j: FLYING TO THE MOON (user's video FLyingtothemoonfromearth240slowmotion.
        Offline (real code, the game's tables), before -> now: ship tiles taken for map objects 616 -> 0; climb stuck at 4.5 ->
        even 1.00 steps per field; biggest star 12.8x -> 1x; inverted fields shown 32 -> 0.
        Backup /tmp/ff2_layers.c.before-moon.
+
+Step 5j RESULT (run-moon3.log, airmoon2.log; commit fe7335c): 6451 fields, WRONG 0, 0 audio gaps; the moon ship in one group in all
+       765 fields where it is whole, height to 64, 31 flashes not shown.
+Dec 15 NOTE: this project has NO git remote yet (the fork of the engine has): all commits are only on this computer.
+Dec 15 PHASE 6 Step 1: APPIMAGE. tools/release/make_appimage.sh + packaging/linux/ (AppRun, .desktop, own icon) from FFMQ. Default
+       settings = build-port/config.ini WITHOUT [Comfort] (the menu's defaults), pad as player 1; data in
+       ~/.local/share/FF2EyeComfort (FF2_DATA_DIR=... another folder). In the Recomp AppImage Builder: "Build the game
+       first" OFF.
+       The user builds it with her Recomp AppImage Builder (finds the project by tools/release/make_appimage.sh: yes), copies
+       to PlasmaTVtest/to-plasma, sends it with Warpinator. ~/Projects/PlasmaTestRunner: FF2 entry added (FF2_SCREEN,
+       frame_timing.csv, last_run_report.json); run its install.sh again on the plasma PC.

@@ -32,3 +32,9 @@ __pycache__/
 # Old save files brought in for testing (not the project's)
 /FF2ToroiaSave/
 /FF2ToroiaSave.zip
+
+# AppImages (contain code generated from the ROM), their staging folder and the builder's archive
+*.AppImage
+*.AppImage.sha256
+/build-release/
+/old-appimages/

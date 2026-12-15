@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Final Fantasy II - Easy on the Eyes
+Comment=Native PC port, easy on the eyes
+Exec=FinalFantasyIISNESRecomp
+Icon=ff2-eyecomfort
+Categories=Game;
+Terminal=false

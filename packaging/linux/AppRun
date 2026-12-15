@@ -1,0 +1,29 @@
+#!/bin/sh
+# AppImage entry point for Final Fantasy II - Easy on the Eyes (test builds).
+#
+# The engine keeps config.ini, keybinds.ini, rom.cfg, saves/ and last_run_report.json
+# "beside the executable", and inside an AppImage it reads that place from $APPIMAGE.
+# We point $APPIMAGE at a link in a per-user folder, so settings, saves and the chosen
+# ROM live in ~/.local/share/FF2EyeComfort wherever the .AppImage file is, and
+# survive new test builds. FF2_DATA_DIR=/some/folder picks another folder.
+HERE="$(dirname "$(readlink -f "$0")")"
+DATA="${FF2_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/FF2EyeComfort}"
+mkdir -p "$DATA/mods/preloaded" || { echo "FF2: cannot create $DATA" >&2; exit 1; }
+
+# Mod choices: keep the player's own; bundled packages refreshed every start.
+SRC="$HERE/usr/share/ff2-eyecomfort/mods/preloaded"
+[ -e "$DATA/mods/preloaded/state.toml" ] || cp "$SRC/state.toml" "$DATA/mods/preloaded/state.toml" 2>/dev/null
+
+# First start only: the tested settings (full screen). Later changes are kept.
+[ -e "$DATA/config.ini" ] || cp "$HERE/usr/share/ff2-eyecomfort/default-config.ini" "$DATA/config.ini"
+
+# The launcher looks for its pictures and fonts in ./assets (the data folder).
+ln -sfn "$HERE/usr/bin/assets" "$DATA/assets"
+
+if [ -n "$APPIMAGE" ]; then
+  ln -sfn "$APPIMAGE" "$DATA/FinalFantasyIISNESRecomp"
+  export APPIMAGE="$DATA/FinalFantasyIISNESRecomp"
+fi
+# SDL3 travels with the AppImage (the plasma PC may not have it, or another version).
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$HERE/usr/bin/FinalFantasyIISNESRecomp" "$@"
