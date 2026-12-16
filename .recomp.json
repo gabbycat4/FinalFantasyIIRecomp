@@ -4,7 +4,10 @@
   "system": "SNES",
   "type": "recomp",
   "toolchain": "snesrecomp",
-  "status": "exploring",
+  "status": "playable",
+  "targets": [
+    "Linux"
+  ],
   "project": "FinalFantasyIISNESRecomp",
   "original": {
     "region": "USA",
