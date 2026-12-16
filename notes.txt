@@ -586,3 +586,9 @@ Step 6i: THE WORLD MAP REFUSED AFTER THE MENU. run-dash3: only 762 world map fie
        help is not known: step 6h's jump, or the game sets TM again.) NOT YET SEEN IN THE GAME.
 Step 6i RESULT (run-dash4.log): user "looked good"; "other BG mode" 1402 -> 0, 1786 world map fields all as layers, WRONG 0 of 7264, 0 audio gaps, 3 battles at 3x:
        4 late of 9108. Commit 6g + 6h + 6i together, then a new AppImage for the plasma (5+ battles at 3x, the opening at ~1:52, menus, menu -> run).
+Dec 16 PLASMA RESULT 3 (PlasmaTVtest/FF2-2026-12-16_0535, AppImage of 9cb1ad7, TV 60 Hz, 157 s, Misty Cave, 7 battles at 3x = 3717 shown fields): jobs over
+       16.7 ms 251 of 3889 (Dec 15) -> 9 of 9206, over 25 ms 41 -> 0; battles 5 late of 4521, 2 audio gaps (14 in 69 s before); WRONG 0 of 7347; "other BG mode" 0.
+       The opening was not played (its slow spot at 1:52 still not checked). FOUND: the Comfort menu open for 0.90 s switched the VSync lock OFF for the session (false
+       alarm: gaps under 1 s counted as slow pictures) -> wall clock pacing, 11.4 % of the pictures > 1 ms off instead of 0.3-0.7 %.
+Step 6j: host_main.c TvVSyncLock: only gaps under 0.1 s count. Replayed on the three recorded runs: the lock stays on; a 16/30 ms display still turns it off.
+       NOT YET BUILT. FFMQ and Lagoon have the same line.
