@@ -595,3 +595,7 @@ Step 6j: host_main.c TvVSyncLock: only gaps under 0.1 s count. Replayed on the t
 Step 6j RESULT (plasma, PlasmaTVtest/FF2-2026-12-16_0542, AppImage of beaabbd): Comfort menu open 0.64 s and 0.51 s: the VSync lock stayed on; 4606 pictures, p1 16.54, p99
        16.79 ms, 0 late in towns and battles, 0 audio gaps, WRONG 0 of 4003.
 Dec 16 GITHUB PAGE: ~/Projects/FF2-GitHub (README.md, RELEASE_NOTES.md, LICENSE), like FFMQ-GitHub: the AppImage as release v0.1.0. DRAFT, not published.
+Dec 16 GITHUB, user's decision: like Ninja Gaiden 2 = the whole project public (README, source, the AppImage as release v0.1.0), not like FFMQ. README.md (world map, menus,
+       monitor / plasma, still softening, building on Linux and, untested, Windows) and packaging/RELEASE_NOTES.md written; ~/Projects/FF2-GitHub is not needed any more.
+       History checked: no ROM, saves or generated code. setup.log (scaffold log with the home folder's name) goes. Windows: src/ff2_comfort.c needs a setenv
+       (step in the README; not in the code yet).
