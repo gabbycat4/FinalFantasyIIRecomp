@@ -548,3 +548,15 @@ Step 6e: SLOW 3x BATTLES, the cause (run-battles1.log, cov2.json/.jsonl, 5.4 min
        Fix tried: recipe switch aot_resume = true (engine: docs/FRAME_MODEL_HOSTS.md "Bridge Hooks"): stopped frames go on in compiled code.
        SNESRECOMP_AOT_RESUME=0 = old way in the same build. Offline regen in a scratch folder: 11 s, same 949 roots / 945 AOT, 30813 resume
        points, all 69 files pass the compiler's syntax check. NOT YET BUILT OR PLAYED. Before (no capture, run-long1): 1 battle, 74 late, 16 audio gaps.
+Step 6e RESULT (run-battles2.log, 8 battles at 3x, WRONG 0 of 7052): NO HELP: 16100 interpreted instructions per shown battle field (16600 before), 868 late,
+       178 audio gaps in ~97 s of battle. The idea was wrong: interpreted code is not what makes the slow jobs (8090 interpreted = 29 ms). aot_resume taken out again.
+Step 6f: THE REAL CAUSE = THE SOUND QUEUE, sized for 1x. The engine lets the guest queue 4096 samples, then the guest thread SLEEPS until the device has played
+       some (HostWaitForAudioProducer); the cushion is 2136. At 3x a shown field makes 1600 and the device takes 1600-3200 at once: the queue hits both
+       ends: full = the job sleeps up to ~20 ms = late pictures; empty = an audio gap. Fix (engine, common_rtl.c / host_main.c): above 1x cushion 4272,
+       limit 7600 (RtlAudioQueueLimit); the player of the sound speeds up once the bigger cushion is there and slows down once the surplus is played.
+       The ring (8192) is inside the save states: size unchanged, old states stay good. 1x unchanged. Offline (the real delivery code, simulated devices, 10 min
+       each, 1x/3x every 5 s): gaps 145-423 -> 0-8, waits over 8 ms 171-3230 -> 0-23. Engine pacing test updated. NOT YET BUILT OR PLAYED.
+       FFMQ's 2x/3x battles use the same engine code: same fix when its submodule moves on.
+Step 6f RESULT (run-battles3.log, Ryzen 240, 4 battles at 3x, ~44 s of battle): late pictures in battles 868 of 23232 -> 5 of 10565, longest 43.6 -> 7.8 ms;
+       audio gaps 178 -> 2; jobs over 16.7 ms 675 -> 14, over 25 ms 106 -> 0; WRONG 0 of 3060. The queue was the cause. To do: the plasma (new AppImage, 5+ battles;
+       look at the opening at ~1:52 too: its slow jobs with little interpreted code could be the same wait, not checked); FFMQ's engine.
