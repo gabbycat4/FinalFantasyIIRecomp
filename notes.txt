@@ -592,3 +592,6 @@ Dec 16 PLASMA RESULT 3 (PlasmaTVtest/FF2-2026-12-16_0535, AppImage of 9cb1ad7, T
        alarm: gaps under 1 s counted as slow pictures) -> wall clock pacing, 11.4 % of the pictures > 1 ms off instead of 0.3-0.7 %.
 Step 6j: host_main.c TvVSyncLock: only gaps under 0.1 s count. Replayed on the three recorded runs: the lock stays on; a 16/30 ms display still turns it off.
        NOT YET BUILT. FFMQ and Lagoon have the same line.
+Step 6j RESULT (plasma, PlasmaTVtest/FF2-2026-12-16_0542, AppImage of beaabbd): Comfort menu open 0.64 s and 0.51 s: the VSync lock stayed on; 4606 pictures, p1 16.54, p99
+       16.79 ms, 0 late in towns and battles, 0 audio gaps, WRONG 0 of 4003.
+Dec 16 GITHUB PAGE: ~/Projects/FF2-GitHub (README.md, RELEASE_NOTES.md, LICENSE), like FFMQ-GitHub: the AppImage as release v0.1.0. DRAFT, not published.
