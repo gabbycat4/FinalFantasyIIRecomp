@@ -560,3 +560,29 @@ Step 6f: THE REAL CAUSE = THE SOUND QUEUE, sized for 1x. The engine lets the gue
 Step 6f RESULT (run-battles3.log, Ryzen 240, 4 battles at 3x, ~44 s of battle): late pictures in battles 868 of 23232 -> 5 of 10565, longest 43.6 -> 7.8 ms;
        audio gaps 178 -> 2; jobs over 16.7 ms 675 -> 14, over 25 ms 106 -> 0; WRONG 0 of 3060. The queue was the cause. To do: the plasma (new AppImage, 5+ battles;
        look at the opening at ~1:52 too: its slow jobs with little interpreted code could be the same wait, not checked); FFMQ's engine.
+Dec 16 USER VIDEO Motionblur.mp4 (240/s phone): the EQUIP screen slides blur, more for lower characters. Measured: the picture moves once per 4 video frames
+       (= 60 steps/s: mode 0 is refused, plain pictures); Cecil (middle) ~2 px a field, Porom (bottom) ~4, Palom (top) does not move: the chosen character
+       slides to the top in the same time. motion1/2: opening the menu also moves whole layers (BG1 1, BG4 2, BG3 3 px a field, no per-line splits, no colour
+       math). Plan 6g: GPU layers for mode 0 (4 BGs of 2 bpp, palettes 32 per BG) + glide. No recording of the equip slide yet (needed first).
+Step 6g: MENUS AT 240 (user: Equip / Magic slides blur). Recording menudump/ + motion-menu.bin: menus = mode 0, TM $1F/$1B/$13/$0F, no colour math, every slide
+       moves whole layers (Equip: BG3 + portraits 2 or 4 px a field, BG4 2; Magic: BG1 5-7, BG3 4 + 2 sideways, BG4 4-5; Item 4) for 12-40 fields.
+       ff2_layers.c: mode 0 supported (BG4 added: NBG; 2 bpp, 32 colours per BG; depths of mode 0 in BgDepth / kObjDepth0), s_menu: no camera, no calm shake, no
+       still softening (menus as sharp as before). The game resizes its boxes by redrawing an edge 8 px further each field while the layer slides: in the pictures
+       in between that edge would wobble, so MenuBoxes / BoxPicture draw the box with its edges on the way (one box per layer, tiles $F7-$FE, $FF inside).
+       FF2_MENU_GLIDE=0 = off. Exit line "menus (mode 0) as layers: N fields, N with something moving, N box edges eased".
+       Offline (real code, all 2427 recorded fields): 2176 of 2176 menu fields exact, WRONG 0; box edges move the same step in every picture (Equip top 1 px,
+       middle 1.5 px); dump1 / dump2 (Dec 14): no field that was exact before is lost. Backup: git. NOT YET SEEN IN THE GAME.
+Step 6g RESULT (run-menu3.log): user "that worked perfect". 3242 menu fields as layers, 298 box edges eased, WRONG 0 of 8509, 8 battles at 3x: 16 late, 0 audio gaps.
+Step 6h: RUNNING FROM A STANDSTILL (user: after a battle, a town or a cave, running at once "the screen gets blurry in that instant", walking first helps).
+       Not the battle: the soft camera's acceleration (1/16 px a field) is made for walking. At 2 px a field the 12 px limit was reached in 7 fields and the shown
+       speed jumped 0.69 -> 2.00 in one field (the softening with it); after walking 0.7. Fix in UpdateCamera: above walking speed A = v^2 / (2 (M - 1) - v),
+       braking in whole fields. Real code, offline: biggest change in one field 1.31 -> 0.20 (run from standing), turning back 1.5 -> 0.8, walking unchanged.
+       NOT YET SEEN IN THE GAME.
+Step 6h RESULT (run-dash3.log): still blurry; user found the trigger: into the menu, out again, then run.
+Step 6i: THE WORLD MAP REFUSED AFTER THE MENU. run-dash3: only 762 world map fields as layers, 1402 refused as "other BG mode" = plain 60 pictures, no softening, no
+       soft camera. menudump f041537-41608 (72 fields, the world map after F4) show why: mode 7 with TM $17 / TMW $17 (left over from towns / menus) instead of $11;
+       Mode7FlatOk refused any BG2-4 bit in TM, but mode 7 has no BG2-4 without EXTBG. Now ignored (also TM $1F: no "battle screen" in mode 7; windows of BG2-4).
+       Offline: all 72 exact, 2427 + 443 + 353 recorded fields WRONG 0. CHECK in the next log: "other BG mode" should be ~0. (Why walking first seemed to
+       help is not known: step 6h's jump, or the game sets TM again.) NOT YET SEEN IN THE GAME.
+Step 6i RESULT (run-dash4.log): user "looked good"; "other BG mode" 1402 -> 0, 1786 world map fields all as layers, WRONG 0 of 7264, 0 audio gaps, 3 battles at 3x:
+       4 late of 9108. Commit 6g + 6h + 6i together, then a new AppImage for the plasma (5+ battles at 3x, the opening at ~1:52, menus, menu -> run).
