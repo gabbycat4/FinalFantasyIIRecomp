@@ -528,3 +528,23 @@ Step 6c: MISTY CAVE SHAKES (user, plasma). $0FE4 $71 (map $6C): BG2 = mist over 
        Offline (castle state with BG2 made full-screen, real code, 240): wall wobble -> 0; castle water as before.
        Exit line "see-through layer (mist) kept in step with the map: N fields" (must be > 0 after the Misty Cave). Backup
        /tmp/ff2_layers.c.before-mist. NOT YET SEEN IN THE REAL CAVE.
+Step 6c RESULT (plasma, PlasmaTVtest/FF2-2026-12-15_0619, 69 s in the cave, 2 battles at 3x): mist kept in step 1498 fields, WRONG 0 of 2829; the user
+       committed it (1494141). 14 audio gaps (the user heard nothing), 12 late pictures of 3768 (25-50 ms), all at 30.8-43.1 s.
+Step 6d: LATE PICTURES, what is known. (a) BATTLES AT 3x, both computers: 3 guest fields must fit in one shown field; jobs over 16.7 ms = late:
+       plasma i5-4670K 251 of 3889 (max 53 ms, 14 audio gaps); Ryzen run-calm2 229 of 17476 (max 41.5 ms, 64 gaps), run-moon1 47 (7 gaps).
+       Runs without battles on the Ryzen: 0-1 such jobs, 0 gaps. (b) ONE SPOT IN THE OPENING, plasma only, ~112-116 s after the start, fields
+       6600-6910 in both long runs: jobs of 12-42 ms with only ~2800 interpreted instructions (native code busy, or the thread not running?
+       not known). The Ryzen's run-start2 has no such spot (max 16 ms). (c) Ryzen at 240: run-start2 194 of 59736 over 1.5 periods
+       (> 6.3 ms), longest 10 ms = one picture held a little longer.
+       NEW src/ff2_latelog.c/.h: at exit "[ff2_late]" totals by scene; FF2_LATE_LOG=<file.csv> = every late picture, audio gap and pause with
+       the time, scene and map (no limit; the engine's [pictures] stops at 1M pictures = 73 min at 240, slow-job lines at 80, frame
+       timing at 36000 rows). Compiled and tried alone; NOT YET BUILT by the user, not committed.
+       Saves before the long new-game test: saves/backups/ save-Lunar-2026-12-15.srm, state0- and state1-castle-2026-12-15.sav, config-.
+Dec 16 TWO HOURS FROM A NEW GAME (user, GUI, Ryzen 240): up to Cecil before the paladin scene, no bug found. No log (started from the GUI; run-long1.log
+       and late-long1.csv are a 3-minute run of Dec 15 06:45). In-game save in slot 2.
+Step 6e: SLOW 3x BATTLES, the cause (run-battles1.log, cov2.json/.jsonl, 5.4 min, 9 battles at 3x, coverage capture on = slower than normal): WRONG 0 of
+       12504. 185 M interpreted instructions, 97.1 % of them inside functions that ARE compiled (70 % bank 2: $02:E249-E501 alone ~40 %): a compiled
+       function stopped at the field's deadline finished in the interpreter, its callers too. More coverage would not help.
+       Fix tried: recipe switch aot_resume = true (engine: docs/FRAME_MODEL_HOSTS.md "Bridge Hooks"): stopped frames go on in compiled code.
+       SNESRECOMP_AOT_RESUME=0 = old way in the same build. Offline regen in a scratch folder: 11 s, same 949 roots / 945 AOT, 30813 resume
+       points, all 69 files pass the compiler's syntax check. NOT YET BUILT OR PLAYED. Before (no capture, run-long1): 1 battle, 74 late, 16 audio gaps.

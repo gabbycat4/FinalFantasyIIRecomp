@@ -28,6 +28,7 @@
  * thread: built after the field is drawn (guest idle), submitted by the draw hooks.
  */
 #include "ff2_layers.h"
+#include "ff2_latelog.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -2274,6 +2275,7 @@ int Ff2Layers_DrawFrame(uint8_t *dst, size_t pitch, const uint8_t *field, int wi
                          double alpha)
 {
     (void)dst; (void)pitch; (void)field;
+    if (alpha >= 0) Ff2LateLog_Picture();
     /* alpha < 0: a compose-only base picture (second core), not inside BeginDraw/EndDraw. */
     if (alpha >= 0 && Ready(width, height)) {
         double t;
@@ -2286,6 +2288,7 @@ int Ff2Layers_DrawFrame(uint8_t *dst, size_t pitch, const uint8_t *field, int wi
 int Ff2Layers_DrawInbetween(uint8_t *dst, size_t pitch, const uint8_t *field, int width, int height,
                              double alpha)
 {
+    Ff2LateLog_Picture();
     if (!Ready(width, height)) return 0;
     double t;
     const Pub *P = Pick(alpha, &t);
