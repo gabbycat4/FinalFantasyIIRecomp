@@ -599,3 +599,14 @@ Dec 16 GITHUB, user's decision: like Ninja Gaiden 2 = the whole project public (
        monitor / plasma, still softening, building on Linux and, untested, Windows) and packaging/RELEASE_NOTES.md written; ~/Projects/FF2-GitHub is not needed any more.
        History checked: no ROM, saves or generated code. setup.log (scaffold log with the home folder's name) goes. Windows: src/ff2_comfort.c needs a setenv
        (step in the README; not in the code yet).
+
+WIDESCREEN (16:9, 342 x 224). Plan: ~/Projects/FF2_widescreen_plan.txt, section 8 (order in 8f). Commands: STEPS.txt. Example: Mystic Quest's notes.txt from "WIDE STEP 1" on.
+WIDE STEP 1 ENGINE UPDATE (Dec 24; not built / played yet). snesrecomp c28b95e4 -> 53a9017f (eye-comfort): fast-forward, 3 commits, 3 files, 101 lines (host_main.c, opengl.c, opengl.h).
+       No game code changed. Read before building: the new parts need a layer picture wider than the field, view_w > 0 or set_smooth(1); FF2 has none of them (its SnesGpuLayerFrame is static = zeros), so
+       nothing should look different. The one line that always runs: textures clamp at the edges (no effect with whole pixels).
+       To compare with (run-dash4.log, old engine, 9157 fields): WRONG 0 of 7264, build 3.276 + check 0.509 ms (max 12.022), 22 late of 36134 pictures, longest gap 16.2 ms, 0 audio gaps.
+       Backups outside git: ~/Projects/FF2_widescreen/before-step1/ (notes.txt, config.ini, the old program); saves: build-port/saves-before-wide (made by the user, first command of step 1).
+WIDE STEP 1 RESULT (run-wide0.log, 27250 fields = 7.7 min, 4 battles at 3x, airship 3824 fields, Comfort menu opened twice): user "Everything was good". WRONG 0 of 24067, build 1.898 + check 0.419 ms
+       (max 9.807), 4 late of 108532 pictures, longest gap 6.7 ms, 3 audio gaps (all in battles), jobs over 16.7 ms: 2, over 25 ms: 0. Nothing changed for the eye. READY TO COMMIT.
+       "calm map flashes: 46 not shown": 0 in run-dash4, 16 per Exit spell in run-calm2. If no Exit / flash scene was played, look for false alarms (Step 5i) with FF2_FLASH_LOG in the step 2 recording.
+       The user's new in-game save (world map) is in save slot 3; slots 1 and 2 unchanged (compared with saves-before-wide).

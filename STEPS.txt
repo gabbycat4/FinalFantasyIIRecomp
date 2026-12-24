@@ -1,0 +1,25 @@
+# WIDESCREEN FOR FINAL FANTASY II - commands (fish). Plan: ~/Projects/FF2_widescreen_plan.txt section 8. Results: notes.txt.
+
+# WIDE STEP 1 (Dec 24): engine update, build, short play test. Nothing should look different yet.
+# back up the saves
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+cp -a saves saves-before-wide
+# update the engine (the last line should start with 53a9017f)
+cd ~/Projects/FinalFantasyIISNESRecomp/snesrecomp
+git --no-optional-locks fetch origin
+git --no-optional-locks merge --ff-only origin/eye-comfort
+git --no-optional-locks log --oneline | head -1
+# build
+cd ~/Projects/FinalFantasyIISNESRecomp
+cmake --build build-port > build-port/build.log 2>&1; grep -n "FAILED\|error" build-port/build.log | head; ls -la build-port/FinalFantasyIISNESRecomp
+# play 5 minutes: world map (walk, dash), a town, a cave, two battles, the menu, the Comfort menu, the airship if a save has it
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide0.log 2>&1
+# COMMIT for step 1, only when everything feels as before and run-wide0.log is good
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks add snesrecomp notes.txt STEPS.txt
+git --no-optional-locks commit -m "Engine: widescreen support from Mystic Quest (nothing changes yet)"
+git --no-optional-locks push
+# BACK to the old engine, only if something is wrong (then build again as above)
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks submodule update snesrecomp
