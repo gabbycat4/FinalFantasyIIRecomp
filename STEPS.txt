@@ -137,3 +137,31 @@ cd ~/Projects/FinalFantasyIISNESRecomp/build-port
 cd ~/Projects/FinalFantasyIISNESRecomp/build-port
 ./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide11.log 2>&1
 # COMMIT for 5 + 6 + 6b + 6c + 6d together, when run-wide11 is good: the commands under step 6.
+
+# WIDE STEP 7 (Dec 24): the airship's top corners, things on the map at the sides. FIRST commit steps 5 + 6 (commands under step 6), then copy and build:
+cd ~/Projects/FF2_widescreen/work-air
+cp ff2_layers.c ~/Projects/FinalFantasyIISNESRecomp/src/
+cp opengl.c opengl.h ~/Projects/FinalFantasyIISNESRecomp/snesrecomp/runner/src/desktop/
+cp notes.txt STEPS.txt ~/Projects/FinalFantasyIISNESRecomp/
+cd ~/Projects/FinalFantasyIISNESRecomp
+cmake --build build-port > build-port/build.log 2>&1; grep -n "FAILED\|error" build-port/build.log | head; ls -la build-port/FinalFantasyIISNESRecomp
+# play: fly in all directions, stop, turn back; pass the hovercraft and the other airship at both sides; the moon ship
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide12.log 2>&1
+# COMMIT for step 7, when run-wide12 is good: engine first, then the game
+cd ~/Projects/FinalFantasyIISNESRecomp/snesrecomp
+git --no-optional-locks add runner/src/desktop/opengl.c runner/src/desktop/opengl.h
+git --no-optional-locks commit -m "GPU mode 7: more columns of land for wide views"
+git --no-optional-locks push
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks add snesrecomp src/ff2_layers.c notes.txt STEPS.txt
+git --no-optional-locks commit -m "Widescreen step 7: airship corners show the real land, things on the map at the sides"
+git --no-optional-locks push
+
+# WIDE STEP 7b (Dec 24): the moon ship. (Files are in place, nothing to copy.) Build:
+cd ~/Projects/FinalFantasyIISNESRecomp
+cmake --build build-port > build-port/build.log 2>&1; grep -n "FAILED\|error" build-port/build.log | head; ls -la build-port/FinalFantasyIISNESRecomp
+# play: F2 (flying), F1 (parked): walk around it, land near it with the other airship, fly to the moon and back
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide13.log 2>&1
+# COMMIT for 7 + 7b together, when run-wide13 is good: the commit commands under step 7 (engine first).

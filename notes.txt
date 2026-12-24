@@ -726,3 +726,23 @@ WIDE STEP 6d (Dec 24; written, not built / played yet). Backup FF2_widescreen/be
        - ENEMIES SLIDE IN from the wide edge: BG1's lines are scrolled from 252 to 0, 36 px a field, 7 fields; the part left of the old edge is in video memory and is drawn now (scroll 256 = hidden, left out). From behind: at the right.
          The fade at the same time (blocks on BG2 only) goes through BattleSides: the enemies are in its sides too.
        Offline: widescreen off identical; on WRONG 0; played with a recorded battle: shots/run_fixed.png; recorded slide: shots/slide.png.
+WIDE STEP 6d RESULT (run-wide11.log, 23547 fields): user "Everything looked fantastic". WRONG 0 of 22444, SIDES GONE 0, 0 audio gaps, 15 heroes ran off, 15500 airship fields. An attack from behind: not seen yet, the user keeps an eye out.
+       Steps 5 + 6 (a-d) READY TO COMMIT.
+WIDE STEP 7 THE AIRSHIP'S CORNERS AND THINGS (Dec 24; written, not built / played yet; airshipwidescreenflying.mp4). Backup FF2_widescreen/before-step7/ (with the engine's opengl.c/.h); written in FF2_widescreen/work-air/.
+       - TOP CORNERS showed land from the other side of the world: the top line is 1026 px wide and the soft camera trails up to 64 px more, but the mode 7 plane holds 1024 px (measured in 441 flight fields: right from 488 px left of the
+         centre to 511 right; the 3 columns after that are old). BuildLand(): 32 columns of 8 px more on each side from the world in WRAM ($7F:5C71, characters $7F:4800 + 128 c). ENGINE: SnesGpuMode7View.land_on/left/right, tile
+         numbers from word 0x8300 of the mode 7 texture (147 rows then). The moon is 1024 px wide: wraps by itself, nothing added.
+         Offline: 10.8 million points against the world map, camera 64 px behind to both sides: 14268 wrong before, 0 now; real opengl.c: the wedge in the corner is gone (shots/land.png: rows 1-4 now, 5-8 before).
+       - THINGS on the map in flight (chocobo, hovercraft, airships: slots 124-127; moon ship 120-123) vanished at the old edges and beyond 19 tiles left / 24 right. AddFlight() = the game's $15:BE47 for the wide picture. Offline: 1087
+         recorded sprites (motion.bin) at the pixel; the C code 42 of 42 in the dumps; widescreen off identical; WRONG 0. Pictures shots/air_side.png. Rising / landing: the game shows none, so do we. Test programs harness/f8.c, air.py.
+WIDE STEP 7 RESULT (run-wide12.log, 10019 fields): hovercraft and corners from the airship fixed (user). TWO BUGS with the moon ship (lunarwhale2.mp4, lunarwhaleship.mp4, save states F1 = parked, F2 = in the air):
+       (1) flying it the wide picture was lost: WRONG 2285, SIDES GONE 3. Its view is wider (zoom 1024 at the top): even the ORIGINAL 256 px picture shows wrong land in the top right corner (540 px right of the centre, the plane ends at
+           512). My picture had the right land there, so the self-check refused it. (2) at the end of a landing the parked moon ship "splits in half".
+WIDE STEP 7b (Dec 24; written, not built / played yet). Backup FF2_widescreen/before-step7b/ (with opengl.c/.h).
+       (1) The self-check compares the plane alone, as the game does it; what is shown has the real land (also in the game's own corner). 48 columns on each side instead of 32 (top line 1368 px + 64 px camera; texture 155 rows).
+       (2) Seen from the air each map sprite is moved by itself; the parked moon ship is 16 sprites, there are 11 groups: 5 stayed behind while the view came down. ShipPart(): one group per parked ship, placed by its middle.
+       (3) Found on the way: on foot only the LOWER half of a parked moon ship was added at the sides (slots 104-111); the upper half is in 73-80. Parked ships are at the sides during the last part of a landing, too.
+       Offline: WRONG 0; widescreen off: 10 recorded fields differ, all while taking off or landing (the parked ship as one piece, wanted there too), all others identical; real opengl.c at the moon ship's zoom: corners equal to the world map (largest colour
+       difference of a block 5 of 765, without the land 477); 16 sprites = 1 group. Picture shots/whale_fixed.png.
+WIDE STEP 7b RESULT (run-wide13.log, 12512 fields): user "Everything looked good", flew the moon ship, to the moon, a cave on the moon, battles there. WRONG 0 of 11567, SIDES GONE 0, camera jumps 0, 0 audio gaps, longest gap 14.0 ms.
+       Steps 7 + 7b READY TO COMMIT (engine first). NEXT, step 8: a row "Widescreen" in the Comfort menu (16:9 / Off), both shapes tested, TV mode, README, AppImage. Left: the trip through space, title and opening have black sides.

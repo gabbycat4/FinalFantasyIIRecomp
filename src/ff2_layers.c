@@ -83,7 +83,7 @@ typedef struct {
     uint32_t overlay[NL][256], lut[32768];
     /* FF2 airship: this field's Mode 7 plane, palette and zoom, laid out as the engine's MODE7 layer
      * wants it (opengl.h): VRAM, CGRAM at 0x8000, zoom x16 at 0x8100, previous zoom at 0x8200 */
-    uint16_t m7[0x8300];
+    uint16_t m7[0x9B00];                 /* the plane, its colours, zooms (0x8100, 0x8200), 96 more columns of land (0x8300) */
     int lut_bright;
     unsigned long long lut_version;
 } Bank;
@@ -585,7 +585,7 @@ static int Mode7FlatOk(const Ff2Field *f, int y)
     return 1;
 }
 static int Mode7Field(const Ff2Field *f) { return (BGMODE(FirstVisible(f)) & 7) == 7; }
-static unsigned long long s_m7_fields;
+static unsigned long long s_m7_fields, s_w_land;
 static int Mode7Row(const Ff2Field *f, unsigned my, unsigned mx, int n, Texel *out)
 {
     const uint16_t depth = (uint16_t)(3 << 12 | 0xfff);
@@ -622,6 +622,7 @@ typedef struct {
     int dh, dv;                 /* real move since the previous field (wrapped) */
     double lag[2], plag[2];     /* AIR CAMERA: shown - real, this / previous field (map px) */
     double speed;               /* shown speed this field (map px per field, larger axis) */
+    int land;                   /* the bank holds 96 more columns of land (0x8300) */
 } AirParams;
 static AirParams s_air, s_air_last;
 static unsigned long long s_air_fields, s_air_gpu_pictures;
@@ -723,6 +724,28 @@ static void AirProject(const AirParams *A, double x, double y, double sx, double
  * in 1/256 (0, 0 = the engine's exact integer path). Dec 14 lesson: FF2 moves the CENTRE (M7X/M7Y) with
  * the scroll (H - X0 stays -120), and with a zoom the centre term moves the view 1:1 in map px while the
  * H term moves it by A/256 - shifting H alone made the in-betweens 1.5-3x too far (blur, then shaking). */
+/* LAND BEYOND THE PLANE (step 7): the airship's top line is 1026 px wide on 342, and the soft camera trails up to 64 px more, but the
+ * plane holds 1024 px (its columns are right from 488 px left of the centre to 511 right): the top corners showed land from the
+ * other side. The world is in WRAM ($7F:5C71, 256 x 64 tiles around the party; 4 characters per tile at $7F:4800 + 128 c): 48
+ * columns more on each side come from there (from the moon ship the top line is even 1368 px). The moon (kind 2) is only 1024 px wide: it does wrap. */
+#define LAND_L 480
+#define LAND_R 504
+static struct { int ok; uint8_t tiles[0x4000], chars[0x200]; } s_land;     /* main thread, builder idle */
+static const uint16_t *s_land_cols;                       /* AirRow: the columns, or NULL */
+static void BuildLand(uint16_t *out, int x0)              /* x0: the view's centre in the plane, 0..1023 */
+{
+    const int left = (x0 & ~7) - LAND_L - 384, right = (x0 & ~7) + LAND_R;
+    const int k = (int)floor((s_world.px * 16 + 8 - x0) / 1024.0 + 0.5) * 1024;          /* plane px -> world px */
+    uint8_t *o = (uint8_t *)out;
+    for (int y = 0; y < 128; y++) {
+        const uint8_t *row = s_land.tiles + ((y >> 1) << 8);
+        for (int c = 0; c < 96; c++) {
+            const int x = (c < 48 ? left + 8 * c : right + 8 * (c - 48)) + k;
+            *o++ = s_land.chars[((y & 1) * 2 + ((x >> 3) & 1)) * 128 + (row[(x >> 4) & 255] & 0x7f)];
+        }
+    }
+}
+
 static void AirRow(const uint16_t *vram, const uint16_t *cgram, int line, int a, int h, int v,
                    int x0, int y0, int sxq, int syq, int xa, int n, Texel *out)
 {
@@ -733,8 +756,14 @@ static void AirRow(const uint16_t *vram, const uint16_t *cgram, int line, int a,
                             (uint32_t)(y0 * 256 + syq);
     uint32_t xpos = startx + (uint32_t)(a * xa);          /* from screen x = xa on */
     const uint32_t ypos = starty;
+    const int left = (x0 & ~7) - LAND_L, right = (x0 & ~7) + LAND_R;
     for (int x = 0; x < n; x++, xpos += (uint32_t)a) {
-        const unsigned tile = vram[((ypos >> 11 & 0x7f) * 128 + (xpos >> 11 & 0x7f)) & 0x7fff] & 0xff;
+        unsigned tile = vram[((ypos >> 11 & 0x7f) * 128 + (xpos >> 11 & 0x7f)) & 0x7fff] & 0xff;
+        if (s_land_cols) {
+            const int px = (int32_t)xpos >> 8;
+            const int col = px < left ? (px - left + 384) >> 3 : px >= right && px < right + 384 ? 48 + ((px - right) >> 3) : -1;
+            if (col >= 0) tile = ((const uint8_t *)s_land_cols)[(ypos >> 11 & 0x7f) * 96 + (unsigned)col];
+        }
         const unsigned pix = vram[(tile * 64 + (ypos >> 8 & 7) * 8 + (xpos >> 8 & 7)) & 0x7fff] >> 8;
         out[x][0] = pix ? (uint16_t)((cgram[pix] & 0x7fff) | 0x8000) : 0;
         out[x][1] = depth;
@@ -882,11 +911,20 @@ static void BuildBg(const Ff2Field *f, int bg)
                 s_build->m7[0x8100 + y] = on ? (uint16_t)fmin(s_air.za[y] * 16.0 + 0.5, 65535.0) : 0;
                 s_build->m7[0x8200 + y] = on ? (uint16_t)fmin(s_air.pza[y] * 16.0 + 0.5, 65535.0) : 0;
             }
+            s_air.land = s_wmap && !scene && s_land.ok;
+            if (s_air.land) { BuildLand(s_build->m7 + 0x8300, s_air.x0 & 1023); ++s_w_land; }
+            s_land_cols = s_air.land ? s_build->m7 + 0x8300 : NULL;
             int any = 0;
             for (int sy = 0; sy < NL; sy++) {
                 if (!s_air.a[sy]) continue;
                 AirRow(f->vram, f->cgram, sy + 1, s_air.a[sy], s_air.h, s_air.v,
                        s_air.x0, s_air.y0, 0, 0, s_wmap ? -EXT : 0, s_wmap ? WIDE : 256, &s_bg[0][sy + MARGIN][s_wmap ? MARGIN : XOFF]);
+                if (s_air.land) {        /* the moon ship sees 540 px to the right: the GAME shows wrong land in that corner. The self-check needs
+                                          * its picture; what is shown (Submit) has the real land. */
+                    s_land_cols = NULL;
+                    AirRow(f->vram, f->cgram, sy + 1, s_air.a[sy], s_air.h, s_air.v, s_air.x0, s_air.y0, 0, 0, 0, 256, &s_bg[0][sy + MARGIN][XOFF]);
+                    s_land_cols = s_build->m7 + 0x8300;
+                }
                 any = 1;
             }
             s_cur.rigid[0] = 0; s_cur.key[0] = 1u << 29;
@@ -1167,24 +1205,27 @@ static int ObjX(int idx)
  * missing sprites go into the slots the game uses itself, so nothing pops in or changes hands visibly. */
 static void AddShips(const Ff2Field *f)
 {
-    static const struct { uint8_t slot, n; signed char at[8][2]; uint16_t tile[8]; } kShip[4] = {
+    static const struct { uint8_t slot, n; signed char at[16][2]; uint16_t tile[16]; } kShip[4] = {
         {96, 4, {{0, 1}, {8, 1}, {0, 9}, {8, 9}}, {0x3858, 0x3859, 0x385a, 0x385b}},                 /* hovercraft */
         {91, 4, {{0, 1}, {8, 1}, {0, 9}, {8, 9}}, {0x3888, 0x3889, 0x388a, 0x388b}},                 /* Enterprise */
         {85, 5, {{-8, 9}, {0, 1}, {8, 1}, {0, 9}, {8, 9}}, {0x3cf0, 0x3ce8, 0x3ce9, 0x3cea, 0x3ceb}},   /* Falcon */
-        {104, 8, {{-8, -2}, {0, -2}, {8, -2}, {16, -2}, {-8, 6}, {0, 6}, {8, 6}, {16, 6}},              /* moon ship */
-                 {0x2f22, 0x2f23, 0x2f24, 0x2f25, 0x2f26, 0x2f27, 0x2f28, 0x2f0d}}};
-    if (!s_wmap || s_air.on || s_world.kind > 2 || s_world.fx || !(TM(NL / 2) & 0x10)) return;
+        {104, 16, {{-8, -2}, {0, -2}, {8, -2}, {16, -2}, {-8, 6}, {0, 6}, {8, 6}, {16, 6},              /* moon ship; its upper half: slots 73-80 */
+                   {-8, -18}, {0, -18}, {8, -18}, {16, -18}, {-8, -10}, {0, -10}, {8, -10}, {16, -10}},
+                  {0x2f22, 0x2f23, 0x2f24, 0x2f25, 0x2f26, 0x2f27, 0x2f28, 0x2f0d,
+                   0x2f1a, 0x2f1b, 0x2f0d, 0x2f1d, 0x2f1e, 0x2f1f, 0x2f20, 0x2f21}}};
+    if (!s_wmap || M7(NL / 2, 0) != 256 || s_world.kind > 2 || s_world.fx || !(TM(NL / 2) & 0x10)) return;
+    const int hs = M7Hs(f, NL / 2) & 1023, vs = M7Vs(f, NL / 2) & 1023;
     int any = 0;                                    /* the game shows its sprites (not entering or leaving) */
-    for (int i = 81; i < 112 && !any; i++) any = (s_oam[2 * i] >> 8) < NL;
+    for (int i = 73; i < 112 && !any; i++) any = (s_oam[2 * i] >> 8) < NL;
     if (!any) return;
     for (int k = 0; k < 4; k++) {
         const uint8_t *q = &s_world.ship[4 * k];
         if (!q[0] || q[3] != s_world.kind || s_world.ride == k + 3) continue;
         if (abs((int8_t)(uint8_t)(q[1] - s_world.px)) > 16 || abs((int8_t)(uint8_t)(q[2] - s_world.py)) > 14) continue;
-        const int sx = Wrap(q[1] * 16 - s_cur.hs[0], 1024), sy = Wrap(q[2] * 16 - s_cur.vs[0] - 1, 1024);
+        const int sx = Wrap(q[1] * 16 - hs, 1024), sy = Wrap(q[2] * 16 - vs - 1, 1024);
         int put = 0;
         for (int i = 0; i < kShip[k].n; i++) {
-            const int x = sx + kShip[k].at[i][0], y = sy + kShip[k].at[i][1], idx = 2 * (kShip[k].slot + i);
+            const int x = sx + kShip[k].at[i][0], y = sy + kShip[k].at[i][1], idx = 2 * (i < 8 ? kShip[k].slot + i : 73 + i - 8);
             if ((x > -8 && x < 256) || x <= -XOFF - 8 || x >= 256 + XOFF || y <= -8 || y >= NL) continue;
             const int have = s_oam[idx] >> 8;
             if (have < NL || have > 248) continue;                               /* the game draws it */
@@ -1202,7 +1243,7 @@ static void AddShips(const Ff2Field *f)
  * leaves out every sprite outside the old 256 px ($00:BAF8), so people were cut in strips at the old edges. They go on walking out there,
  * so the left out sprites are drawn here, each in its own slot, from the same tables in the ROM. The sprites of a picture were made
  * one field earlier: s_ppl keeps the last fields, the one whose sprite list IS this picture's is used. Proven on 13546 recorded fields. */
-typedef struct { int ok; uint8_t buf[512], list[0xb8], clock, talk; uint16_t x, y; } People;
+typedef struct { int ok; uint8_t buf[512], list[0xb8], clock, talk, height, world[0x28]; uint16_t x, y; } People;     /* height $06AD, world $1700.. */
 static People s_ppl[4];                                  /* written by the main thread while the builder is idle */
 static unsigned s_ppl_n;
 static unsigned long long s_w_people, s_w_people_none, s_w_people_other;
@@ -1216,6 +1257,8 @@ static void KeepPeople(void)
     p->x = (uint16_t)(g_ram[0x65a] | g_ram[0x65b] << 8);
     p->y = (uint16_t)(g_ram[0x65c] | g_ram[0x65d] << 8);
     p->talk = g_ram[0x6b1];
+    p->height = g_ram[0x6ad];
+    memcpy(p->world, g_ram + 0x1700, sizeof p->world);
     if (p->ok && p->talk && o->ok && o->x == p->x && o->y == p->y && !memcmp(o->buf, p->buf, sizeof p->buf)) {
         memcpy(p->list, o->list, sizeof p->list);        /* everybody stands still while someone talks */
         p->clock = o->clock; p->talk = o->talk;
@@ -1287,6 +1330,72 @@ static void AddPeople(const Ff2Field *f)
         put = 1;
     }
     s_w_people += (unsigned)put;
+}
+
+/* THINGS ON THE MAP SEEN FROM THE AIRSHIP (step 7): chocobo, hovercraft, both airships (one 8x8 sprite each, slots 124-127), the moon
+ * ship (4, slots 120-123). The game ($15:BE47) finds the picture line in a table and the zoom there, but keeps only x 0..255 and 19 (from
+ * the moon ship 32) tiles left, 24 (33) right of the party. Same tables here, for the wide picture. Proven: 1087 of 1087 recorded ones. */
+static unsigned long long s_w_flight;
+static int FlightSpot(const People *p, int ox, int oy, int *x, int *y)
+{
+    const int high = (p->height >> 4) == 3;               /* 2 = the airships' height, 3 = the moon ship's */
+    static const uint8_t add[2] = {23, 31}, limit[2] = {33, 44};
+    const unsigned c = (unsigned)(oy + add[high] - p->world[7]) & 255;
+    if (c >= limit[high]) return 0;
+    const uint8_t *lines = RomPtr(high ? 0x14F3A1u : 0x14F380u), *zooms = RomPtr(high ? 0x14F1C0u : 0x14F000u);
+    unsigned line = lines[c];
+    if (p->y & 15) {
+        if (!c) return 0;
+        line = (lines[c - 1] + ((unsigned)(uint8_t)(lines[c] - lines[c - 1]) >> 1)) & 255;
+    }
+    int dx = (int8_t)(uint8_t)(ox - p->world[6]);
+    if (p->world[0] == 2) dx = ((dx + 32) & 63) - 32;     /* the moon: 64 tiles around */
+    const int v = dx * 2 - (p->x >> 3 & 1);
+    const int off = (int)((unsigned)abs(v) * (unsigned)(zooms[2 * line] | zooms[2 * line + 1] << 8) >> 9);
+    *x = v < 0 ? 0x78 - off : 0x78 + off;
+    *y = (int)line;
+    return 1;
+}
+static void AddFlight(const Ff2Field *f)
+{
+    if (!s_wmap || !s_air.on || s_air.scene || s_world.fx || s_ppl_n < 4 || !(TM(NL / 2) & 0x10)) return;
+    static const uint8_t kBack[4] = {2, 1, 3, 4};
+    const People *p = NULL;
+    for (int i = 0; i < 4 && !p; i++) {
+        const People *q = &s_ppl[(s_ppl_n - kBack[i]) & 3];
+        if (!memcmp(q->buf, f->oam, sizeof q->buf)) p = q;
+    }
+    if (!p || p->world[0] > 2 || (p->height & 15) || p->height < 0x20 || p->height > 0x30) return;     /* (rising, landing: the game shows none) */
+    static const struct { uint8_t at, ride, attr; } kThing[4] = {{0x12, 2, 0x1a}, {0x18, 3, 0x18}, {0x1c, 4, 0x18}, {0x20, 5, 0x1c}};
+    struct { uint8_t slot, y, tile, attr; int16_t x; } add[8];
+    int n = 0, want = 0, have = 0;
+    for (int k = 0; k < 5; k++) {
+        const uint8_t *q = p->world + (k < 4 ? kThing[k].at : 0x24);
+        if (!q[0] || (k ? q[3] : 0) != p->world[1] || p->world[4] == (k < 4 ? kThing[k].ride : 6)) continue;
+        int x, y;
+        if (!FlightSpot(p, q[1] - (k == 4), q[2] - (k == 4), &x, &y)) continue;
+        const int dx = (int8_t)(uint8_t)(q[1] - (k == 4) - p->world[6]), near = p->height == 0x30 ? dx >= -32 && dx < 34 : dx >= -19 && dx < 25;
+        for (int i = 0; i < (k < 4 ? 1 : 4); i++) {
+            const int slot = k < 4 ? 124 + k : 120 + i, idx = 2 * slot, sx = k < 4 ? x - 4 : x + 8 * (i & 1);
+            const uint8_t sy = (uint8_t)(k < 4 ? y - 5 : y - 8 + 8 * (i >> 1));
+            const int o = s_oam[idx] >> 8, hidden = o >= 0xe0 && o < 0xfb;
+            if (sx >= 0 && sx < 256 && sy < NL && near) { ++want; have += !hidden; }
+            if (!hidden || sx <= -XOFF - 8 || sx >= 256 + XOFF) continue;
+            add[n].slot = (uint8_t)slot; add[n].x = (int16_t)sx; add[n].y = sy;
+            add[n].tile = (uint8_t)(k < 4 ? 0x30 + 2 * k + (p->height >> 4) - 2 : 0x44 + i);
+            add[n].attr = k < 4 ? kThing[k].attr : 0x3e;
+            ++n;
+        }
+    }
+    if (want && !have) return;                            /* the game shows none of them now */
+    for (int k = 0; k < n; k++) {
+        const int idx = 2 * add[k].slot;
+        s_oam[idx] = (uint16_t)((add[k].x & 0xff) | add[k].y << 8);
+        s_oam[idx + 1] = (uint16_t)(add[k].tile | add[k].attr << 8);
+        s_ohigh[idx >> 3] = (uint8_t)((s_ohigh[idx >> 3] & ~(3 << (idx & 7))) | ((add[k].x >> 8) & 1) << (idx & 7));
+        s_added[add[k].slot] = 1;
+    }
+    s_w_flight += n > 0;
 }
 
 /* RUNNING AWAY from a battle (step 6c). $02:80D0 walks every hero 2 px a field to the right (1 when slowed) and switches him off at
@@ -1361,8 +1470,28 @@ static void AddRunners(const Ff2Field *f)
     }
 }
 
+/* A SHIP IS ONE THING (Dec 24, lunarwhaleship.mp4: at the end of a landing the moon ship "splits in half"). Seen from the air each map
+ * sprite is placed on its own spot of the map; the moon ship on the ground is 16 sprites, there are 11 groups: the last 5 stayed
+ * behind. A parked ship gets one group now, placed by its middle. Returns 0 = not a parked ship's slot, else its number. */
+static int ShipPart(int slot, int *cx, int *cy)           /* cx, cy: from the sprite's corner to the ship's middle */
+{
+    static const uint8_t kRide[5] = {6, 3, 4, 5, 6};
+    int k, i, wide = 2;
+    if ((slot >= 73 && slot <= 80) || (slot >= 104 && slot <= 111)) { k = 0; i = slot <= 80 ? slot - 73 : slot - 96; wide = 4; }
+    else if (slot >= 96 && slot <= 99) { k = 1; i = slot - 96; }
+    else if (slot >= 91 && slot <= 94) { k = 2; i = slot - 91; }
+    else if (slot >= 85 && slot <= 89) { k = 3; i = slot == 85 ? 1 : slot - 86; }
+    else if (slot >= 120 && slot <= 123) { k = 4; i = slot - 120; }
+    else return 0;
+    if (s_world.ride == kRide[k]) return 0;               /* the party's own */
+    *cx = 4 * wide - 8 * (i % wide); *cy = 4 * wide - 8 * (i / wide);
+    if (slot == 85) { *cx = 16; *cy = 0; }                /* the Falcon's drill, left of its lower half */
+    return k + 1;
+}
+
 static void GroupSprites(const Ff2Field *f)
 {
+    int ship_group[6] = {0};
     static const uint8_t sizes[8][2] = {{8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{16,32},{16,32}};
     int y0 = 0;
     while (y0 < NL - 1 && (INIDISP(y0) & 0x80)) y0++;
@@ -1412,6 +1541,9 @@ static void GroupSprites(const Ff2Field *f)
         const int player = centre_box && s_slot_player[slot] != 0;
         if (s_air.on && vis && !player) {
             s_slot_l[slot][0] = s_slot_l[slot][1] = 0; s_slot_last[slot] = -1000; s_slot_wok[slot] = 0;
+            int cx = 0, cy = 0;
+            const int ship = ShipPart(slot, &cx, &cy);
+            if (ship && ship_group[ship]) { s_slot_group[slot] = (uint8_t)ship_group[ship]; continue; }
             if (s_ngrp < MAX_GROUPS) {
                 const int g = s_ngrp++;
                 s_grp_dx[g] = s_grp_dy[g] = 0; s_grp_hud[g] = 0; s_grp_air[g] = 1;
@@ -1419,6 +1551,11 @@ static void GroupSprites(const Ff2Field *f)
                 s_grp_size[g] = size;
                 s_grp_x[g] = x + size / 2; s_grp_y[g] = (y < NL ? y : y - 256) + size / 2;
                 s_grp_lp[g][0] = s_grp_lp[g][1] = s_grp_lc[g][0] = s_grp_lc[g][1] = 0;
+                if (ship) {
+                    s_grp_air[g] = 2;                     /* drawn like any other group (its own place in the picture), moved by AirProject */
+                    s_grp_x[g] = x + cx; s_grp_y[g] = (y < NL ? y : y - 256) + cy;
+                    ship_group[ship] = g;
+                }
                 s_slot_group[slot] = (uint8_t)g;
             }
             continue;
@@ -1599,7 +1736,7 @@ static void BuildObj(const Ff2Field *f, int what)
 {
     if (what & 2)
         for (int slot = 0; slot < 128; slot++)
-            if (s_grp_air[s_slot_group[slot]]) AirArt(f, slot, s_slot_group[slot]);
+            if (s_grp_air[s_slot_group[slot]] == 1) AirArt(f, slot, s_slot_group[slot]);
     static const uint8_t sizes[8][2] = {{8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{16,32},{16,32}};
     if (what & 1) memset(s_obj, 0, sizeof(Texel) * LH * LW);
     const int nolimits = (f->render_flags & 8) != 0;    /* kPpuRenderFlags_NoSpriteLimits */
@@ -1658,7 +1795,7 @@ static void BuildObj(const Ff2Field *f, int what)
                         s_obj[sy + MARGIN][sx + XOFF][0] = t0;
                         s_obj[sy + MARGIN][sx + XOFF][1] = t1;
                     }
-                    if ((what & 2) && !s_grp_air[s_slot_group[idx >> 1]]) {
+                    if ((what & 2) && s_grp_air[s_slot_group[idx >> 1]] != 1) {
                         Texel *g = &s_grp[s_slot_group[idx >> 1]][sy + MARGIN][sx + XOFF];
                         (*g)[0] = t0; (*g)[1] = t1;
                     }
@@ -1859,7 +1996,7 @@ static long SelfCheck(const Ff2Field *f, int *fx, int *fy)
                     if ((t[0] & 0x8000) && t[1] > z) { z = t[1]; col = t[0] & 0x7fff; }
                 }
                 const uint16_t *o = s_obj[sy + MARGIN][sx + XOFF];
-                if ((sx < 8 || s_wbat) && (o[0] & 0x8000) && s_added[o[1] & 0x7f]) continue;   /* a person the game cuts off at its left edge; a runner */
+                if ((sx < 8 || s_wbat || s_air.on) && (o[0] & 0x8000) && s_added[o[1] & 0x7f]) continue;   /* a person the game cuts off at its left edge; a runner */
                 if ((o[0] & 0x8000) && ((unsigned)(o[1] & 0xf000) | 0xffe) > z) col = o[0] & 0x7fff;
                 argb = s_lut[col];
             }
@@ -1915,8 +2052,8 @@ static void Report(void)
                 s_w_maps, s_w_battles, s_w_menus, s_w_narrow, s_w_held, s_w_black, s_w_bare, s_w_lost, s_w_ships);
         fprintf(stderr, "[ff2_layers] towns / dungeons wide: %llu fields (%llu with the last proven map, %llu with an open door or the like, %llu in blocks); map not found: %llu; world map closing or opening in blocks: %llu fields\n",
                 s_w_towns, s_w_town_old, s_w_town_door, s_w_town_mosaic, s_w_town_lost, s_w_map_mosaic);
-        fprintf(stderr, "[ff2_layers] townspeople completed at the sides: %llu fields; not (nobody drawn yet): %llu; sprite list not recognised: %llu; heroes who ran off the wide battle: %llu\n",
-                s_w_people, s_w_people_none, s_w_people_other, s_w_runners);
+        fprintf(stderr, "[ff2_layers] townspeople completed at the sides: %llu fields; not (nobody drawn yet): %llu; sprite list not recognised: %llu; heroes who ran off the wide battle: %llu; from the airship: %llu fields with things at the sides, %llu with more land\n",
+                s_w_people, s_w_people_none, s_w_people_other, s_w_runners, s_w_flight, s_w_land);
         fprintf(stderr, "[ff2_layers] battle fades (blocks) drawn wide: %llu; battle pictures not built for another reason: %llu; background lines without sides: %llu\n",
                 s_w_bat_mosaic, s_w_bat_held, s_w_bat_lines);
         fprintf(stderr, "[ff2_layers] battle boxes stretched: %llu fields; a window over the line: %llu\n", s_w_boxes, s_w_boxes_not);
@@ -2286,7 +2423,7 @@ static void KeepSides(const Ff2Field *f, int kind)
                 if ((q[0] & 0x8000) && q[1] > z) { z = q[1]; col = q[0] & 0x7fff; }
             }
             for (int g = 0; g < s_ngrp; g++) {
-                if (s_grp_air[g] || kind == 2) continue;
+                if (s_grp_air[g] == 1 || kind == 2) continue;
                 const uint16_t *q = s_grp[g][y + MARGIN][k + MARGIN];
                 if (!(q[0] & 0x8000) || (q[1] & 0xfffu) >= rank) continue;
                 rank = q[1] & 0xfff;
@@ -2528,6 +2665,7 @@ static void BuildField(const Ff2Field *f)
     AddShips(f);
     AddPeople(f);
     AddRunners(f);
+    AddFlight(f);
     static Ff2Field s_saved;
     static int s_saved_ok;
     if (s_sdelay && s_saved_ok && s_prev.ok && s_saved.frame + 1 == f->frame) {
@@ -2908,6 +3046,8 @@ void Ff2Layers_AfterField(const Ff2Field *f)
         if (s_wide > 0 && g_ram[0x1700] == 3) Ff2Wide_Capture(&s_map_now);
         else s_map_now.kind = 0;
         if (s_wide > 0) KeepPeople();
+        s_land.ok = s_wide > 0 && g_ram[0x1700] <= 1;
+        if (s_land.ok) { memcpy(s_land.tiles, g_ram + 0x15C71, sizeof s_land.tiles); memcpy(s_land.chars, g_ram + 0x14800, sizeof s_land.chars); }
         s_whale = g_ram[0x1704] == 6;
         if (g_ram[0x1700] != 3) memcpy(s_full_raw, g_ram + 0x10000 + (s_whale ? 0x4200 : 0x2000), sizeof s_full_raw);
     }
@@ -2970,12 +3110,14 @@ static void Submit(const Pub *P, double t)
             static SnesGpuMode7View view;
             view.center_x = AirClip(A->h - A->x0) - ext; view.center_y = AirClip(A->v - A->y0);
             view.org_x = (float)((A->x0 & 1023) + sx); view.org_y = (float)((A->y0 & 1023) + sy);
+            view.land_on = A->land; view.land_left = (A->x0 & 1016) - LAND_L; view.land_right = (A->x0 & 1016) + LAND_R;
             view.t = (float)t; view.lines = NL; view.depth = 3 << 12 | 0xfff;
-            SnesGpuLayer L = {B->m7, 128, 131, 128, 6u, P->version, kSnesGpuLayerMode7, 0, 0, 0, 0, 0, 0, &view};
+            SnesGpuLayer L = {B->m7, 128, A->land ? 155 : 131, 128, 6u, P->version, kSnesGpuLayerMode7, 0, 0, 0, 0, 0, 0, &view};
             layers[n++] = L;        /* (not the whole picture: the overlay's black sides cover the rest) */
             ++s_air_gpu_pictures;
         } else {
         const int sxq = (int)floor(sx * 256.0 + 0.5), syq = (int)floor(sy * 256.0 + 0.5);
+        s_land_cols = A->land ? B->m7 + 0x8300 : NULL;
         for (int y = 0; y < NL; y++) {
             int a = A->a[y];
             if (!a) { memset(pic[y], 0, sizeof pic[y]); continue; }
@@ -3027,7 +3169,15 @@ static void Submit(const Pub *P, double t)
             vx += P->grp_lp[g][0] * u + P->grp_lc[g][0] * t - cx;
             vy += P->grp_lp[g][1] * u + P->grp_lc[g][1] * t - cy;
         }
-        if (P->air.on && P->grp_air[g]) {      /* a map sprite (GroupSprites); the airship never */
+        if (P->air.on && P->grp_air[g] == 2) { /* a parked ship: one piece */
+            const AirParams *A = &P->air;
+            double sx = A->lag[0], sy = A->lag[1];
+            if (A->prev_ok && abs(A->dh) <= 64 && abs(A->dv) <= 64) {
+                sx = -A->dh * u + A->plag[0] * u + A->lag[0] * t;
+                sy = -A->dv * u + A->plag[1] * u + A->lag[1] * t;
+            }
+            AirProject(A, P->grp_x[g], P->grp_y[g], sx, sy, &vx, &vy);
+        } else if (P->air.on && P->grp_air[g]) {      /* a map sprite (GroupSprites); the airship never */
             /* FF2 airship (Dec 14, user: "the hovercraft moves all around the screen"): things on the
              * map drawn as sprites move with the shown view: the air camera's lag in map px, x 256 /
              * zoom at the sprite's line. Group 0 (the airship and its shadow, fixed) stays. */
