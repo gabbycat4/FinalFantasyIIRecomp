@@ -760,3 +760,6 @@ WIDE STEP 8b RESULT (run-wide15off.log 3601 fields, run-wide15.log 1095 fields):
 WIDE STEP 9 RELEASE 0.2.0 (Dec 24; user: "Version 0.2.0 sounds great", README like Mystic Quest's with the technical side). Backup FF2_widescreen/before-step9/. README.md new (features, how every trick works), docs/readme_figures.py draws the
        7 figures in docs/images/ (own drawings, no pictures from the game; take-off: $06AD as recorded, flicker: Step 3b's measurements), VERSION 0.2.0, packaging/RELEASE_NOTES.md. Next: AppImage, plasma test, then push + GitHub release.
        SEEN in the figure of the soft camera (the port's own formula): after a stop the shown map goes 0.1 px too far and comes back within 3 steps (plan 8d-11). Not reported by the user; small.
+WIDE STEP 9 PLASMA RESULT (PlasmaTVtest/FF2-2026-12-24_1547, AppImage 0.2.0 of 5a9abd4, TV 60 Hz, 61 s: a town, the world map, 3 battles at 3x): the best so far. 3639 of 3639 pictures (from the 10th on) stayed exactly one refresh: p1 16.51, p99 16.83,
+       max 17.54 ms; WRONG 0 of 2675; 0 audio gaps. "15 late on the world map" in the log = the moment a picture is started, not when it is shown. Widescreen = 16:9 in the menu, TV mode keeps the old shape. The mode 7 shader with the extra land
+       builds on the HD 7800; the airship itself was not flown there in this version (Dec 15: fine). READY TO PUBLISH.

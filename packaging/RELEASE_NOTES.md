@@ -17,6 +17,7 @@
 - Widescreen is on by default. Turn it off with Comfort menu (Ctrl+M or Select + L) → Widescreen → Off, then restart.
 - It needs Screen on *Monitor* and 120 or 240 pictures a second. TV mode keeps the original shape.
 - The title screen, the opening and the trip through space still have black sides.
+- Tested on a Ryzen 7 2700 with an RX 6600 at 240 Hz, and on an i5-4670K with a 60 Hz plasma TV.
 - Updating: just replace the old AppImage. Your settings, saves and save states stay.
 - It has not been played from start to finish yet. Save often, and please report anything odd on the Issues page.
 - Needs a recent Linux with glibc 2.43 or newer, such as up-to-date Arch, CachyOS or Fedora 44. No Windows build: it could not be tested.

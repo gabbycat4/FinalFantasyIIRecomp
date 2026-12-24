@@ -14,6 +14,7 @@ It started with one question: *why does this game hurt my eyes?* The answer is a
 | **16:9** | world map, airships, towns, caves and battles, with more world instead of a stretched picture |
 | **1/10** | of the flicker that was left in the forests under the airship |
 | **22,444 : 0** | pictures compared with the game's own in one test flight and battle session, and how many were wrong |
+| **60 out of 60** | on a plasma TV: in the last test every one of 3,639 pictures came exactly on time |
 | **0** | changes to the story, the enemies or the music. Dash, Battle speed and Random battles change how it plays, and only if you use them |
 
 **Jump to:** [Features](#features) · [Download and play](#download-and-play) · [Monitor or TV?](#monitor-or-tv) · [What computer you need](#what-computer-you-need) · [How the tricks work](#how-the-tricks-work) · [Troubleshooting](#troubleshooting) · [Building it yourself](#building-it-yourself)
@@ -266,7 +267,7 @@ Nothing is skipped and nothing gets shorter. With a row on *Original* the effect
 
 A Super Nintendo makes 60.1 pictures a second, a TV shows 60.0. The difference sounds like nothing, but every ten seconds or so it costs you a picture, and you see a hitch. In TV mode **the TV sets the pace**, and the game follows by running a tiny bit slower.
 
-In a test of 4,606 pictures on the plasma, 98 of every 100 came between 16.54 and 16.79 milliseconds after the one before. The perfect number is 16.67.
+In the last test on the plasma, 3,639 pictures were shown. Every single one stayed for exactly one refresh, and 98 of every 100 came between 16.51 and 16.83 milliseconds after the one before. The perfect number is 16.67.
 
 ### Want even more detail?
 
