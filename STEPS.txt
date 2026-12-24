@@ -188,3 +188,17 @@ cd ~/Projects/FinalFantasyIISNESRecomp
 git --no-optional-locks add src/ff2_comfort.c src/ff2_screen.c src/ff2_layers.c README.md notes.txt STEPS.txt
 git --no-optional-locks commit -m "Widescreen switch in the Comfort menu; real land in the moon ship's corner in both shapes; README"
 git --no-optional-locks push
+
+# WIDE STEP 9 (Dec 24): release 0.2.0.
+# 9a. commit (no push yet: the page should not promise widescreen before the download has it)
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks add README.md VERSION packaging/RELEASE_NOTES.md docs/readme_figures.py docs/images notes.txt STEPS.txt
+git --no-optional-locks commit -m "0.2.0: widescreen; new README with figures, release notes"
+# 9b. the AppImage
+bash tools/release/make_appimage.sh 2>&1 | tail -40
+# 9c. test it here and on the plasma (TV 60 Hz: a town, a battle, the airship, the menu)
+# 9d. publish
+git --no-optional-locks push
+gh release create v0.2.0 FinalFantasyII-EasyOnTheEyes-0.2.0-x86_64.AppImage FinalFantasyII-EasyOnTheEyes-0.2.0-x86_64.AppImage.sha256 --repo gabbycat4/FinalFantasyIIRecomp --target main --title "Final Fantasy II: Widescreen, Easy on the Eyes 0.2.0" --notes-file packaging/RELEASE_NOTES.md --latest
+gh repo edit gabbycat4/FinalFantasyIIRecomp --description "Final Fantasy II (SNES) recompiled for PC: widescreen, 240 pictures a second, easy on the eyes. Bring your own ROM." --add-topic widescreen --add-topic accessibility
+gh release view v0.2.0 --repo gabbycat4/FinalFantasyIIRecomp --web

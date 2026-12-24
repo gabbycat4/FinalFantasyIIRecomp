@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 372" role="img" aria-label="Line chart: in the game a hero vanishes at pixel 240, before the old edge; the port lets him run on until he has left the 16:9 picture at 299" font-family="Inter,-apple-system,Segoe UI,Helvetica,Arial,sans-serif"><title>Line chart: in the game a hero vanishes at pixel 240, before the old edge; the port lets him run on until he has left the 16:9 picture at 299</title><rect width="920" height="372" rx="12" fill="#191919"/>
+<text x="28.0" y="38.0" font-size="20" fill="#f2f2f0" text-anchor="start" font-weight="600">Running away: all the way off the screen</text>
+<text x="28.0" y="62.0" font-size="14" fill="#a8a7a2" text-anchor="start" font-weight="400">Where a hero is while the party runs, 2 pixels per step.</text>
+<line x1="78.0" y1="288.9" x2="878.0" y2="288.9" stroke="#303030" stroke-width="1"/>
+<text x="68.0" y="293.9" font-size="13" fill="#a8a7a2" text-anchor="end" font-weight="400">208</text>
+<line x1="78.0" y1="236.5" x2="878.0" y2="236.5" stroke="#303030" stroke-width="1"/>
+<text x="68.0" y="241.5" font-size="13" fill="#a8a7a2" text-anchor="end" font-weight="400">240</text>
+<line x1="78.0" y1="210.4" x2="878.0" y2="210.4" stroke="#f2f2f0" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="68.0" y="215.4" font-size="13" fill="#a8a7a2" text-anchor="end" font-weight="400">256</text>
+<line x1="78.0" y1="140.0" x2="878.0" y2="140.0" stroke="#338ced" stroke-width="1.5" stroke-dasharray="6 5"/>
+<text x="68.0" y="145.0" font-size="13" fill="#a8a7a2" text-anchor="end" font-weight="400">299</text>
+<text x="78.0" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">0</text>
+<text x="211.3" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">10</text>
+<text x="344.7" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">20</text>
+<text x="478.0" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">30</text>
+<text x="611.3" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">40</text>
+<text x="744.7" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">50</text>
+<text x="878.0" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">60</text>
+<text x="478.0" y="348.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">game steps</text>
+<text x="878.0" y="203.4" font-size="13" fill="#f2f2f0" text-anchor="end" font-weight="400">edge of the original picture</text>
+<text x="82.0" y="133.0" font-size="13" fill="#338ced" text-anchor="start" font-weight="400">edge of the 16:9 picture</text>
+<polyline points="344.7,236.5 351.3,234.9 358.0,233.3 364.7,231.6 371.3,230.0 378.0,228.4 384.7,226.7 391.3,225.1 398.0,223.5 404.7,221.8 411.3,220.2 418.0,218.5 424.7,216.9 431.3,215.3 438.0,213.6 444.7,212.0 451.3,210.4 458.0,208.7 464.7,207.1 471.3,205.5 478.0,203.8 484.7,202.2 491.3,200.5 498.0,198.9 504.7,197.3 511.3,195.6 518.0,194.0 524.7,192.4 531.3,190.7 538.0,189.1 544.7,187.5 551.3,185.8 558.0,184.2 564.7,182.5 571.3,180.9 578.0,179.3 584.7,177.6 591.3,176.0 598.0,174.4 604.7,172.7 611.3,171.1 618.0,169.5 624.7,167.8 631.3,166.2 638.0,164.5 644.7,162.9 651.3,161.3 658.0,159.6 664.7,158.0 671.3,156.4 678.0,154.7 684.7,153.1 691.3,151.5 698.0,149.8 704.7,148.2 711.3,146.5 718.0,144.9 724.7,143.3 731.3,141.6 738.0,140.0" fill="none" stroke="#338ced" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="78.0,288.9 131.3,288.9 131.3,288.9 138.0,287.3 144.7,285.6 151.3,284.0 158.0,282.4 164.7,280.7 171.3,279.1 178.0,277.5 184.7,275.8 191.3,274.2 198.0,272.5 204.7,270.9 211.3,269.3 218.0,267.6 224.7,266.0 231.3,264.4 238.0,262.7 244.7,261.1 251.3,259.5 258.0,257.8 264.7,256.2 271.3,254.5 278.0,252.9 284.7,251.3 291.3,249.6 298.0,248.0 304.7,246.4 311.3,244.7 318.0,243.1 324.7,241.5 331.3,239.8 338.0,238.2 344.7,236.5" fill="none" stroke="#d28e05" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="344.7" cy="236.5" r="6" fill="#d28e05"/>
+<text x="358.7" y="253.5" font-size="14" fill="#f2f2f0" text-anchor="start" font-weight="400">here the game switches him off</text>
+<line x1="28.0" y1="87.0" x2="50.0" y2="87.0" stroke="#d28e05" stroke-width="3"/>
+<text x="58.0" y="92.0" font-size="14" fill="#f2f2f0" text-anchor="start" font-weight="400">the game</text>
+<line x1="134.8" y1="87.0" x2="156.8" y2="87.0" stroke="#338ced" stroke-width="3"/>
+<text x="164.8" y="92.0" font-size="14" fill="#f2f2f0" text-anchor="start" font-weight="400">the port runs on</text>
+</svg>

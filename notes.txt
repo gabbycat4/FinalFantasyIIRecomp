@@ -756,3 +756,7 @@ WIDE STEP 8b (Dec 24; written, not built / played yet). Backup FF2_widescreen/be
        corner. Offline: old shape at the moon ship's zoom, 16 views, 2.75 million points against the world map: 2926 wrong before, 0 now; all 2190 recorded pictures unchanged in both shapes; WRONG 0.
 WIDE STEP 8b RESULT (run-wide15off.log 3601 fields, run-wide15.log 1095 fields): user "everything is good" in both shapes. Off: WRONG 0 of 3161, 2009 airship fields, one camera jump of 1.6 px at a door (mosaic; as before the widescreen). 16:9 again:
        WRONG 0 of 848, SIDES GONE 0. 0 audio gaps in both. Steps 8 + 8b READY TO COMMIT. NEXT, step 9: VERSION, release notes, AppImage, a test on the plasma, then the GitHub release.
+       Steps 8 + 8b committed and pushed (cc05607).
+WIDE STEP 9 RELEASE 0.2.0 (Dec 24; user: "Version 0.2.0 sounds great", README like Mystic Quest's with the technical side). Backup FF2_widescreen/before-step9/. README.md new (features, how every trick works), docs/readme_figures.py draws the
+       7 figures in docs/images/ (own drawings, no pictures from the game; take-off: $06AD as recorded, flicker: Step 3b's measurements), VERSION 0.2.0, packaging/RELEASE_NOTES.md. Next: AppImage, plasma test, then push + GitHub release.
+       SEEN in the figure of the soft camera (the port's own formula): after a stop the shown map goes 0.1 px too far and comes back within 3 steps (plan 8d-11). Not reported by the user; small.

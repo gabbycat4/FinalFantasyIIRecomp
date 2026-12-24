@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 372" role="img" aria-label="Line chart: softening fades from 40 percent to zero while walking and comes back to 40 percent after stopping, as slowly as the camera" font-family="Inter,-apple-system,Segoe UI,Helvetica,Arial,sans-serif"><title>Line chart: softening fades from 40 percent to zero while walking and comes back to 40 percent after stopping, as slowly as the camera</title><rect width="920" height="372" rx="12" fill="#191919"/>
+<text x="28.0" y="38.0" font-size="20" fill="#f2f2f0" text-anchor="start" font-weight="600">Still softening: no snap when the picture stops</text>
+<text x="28.0" y="62.0" font-size="14" fill="#a8a7a2" text-anchor="start" font-weight="400">Walking for about a second, then standing still. Calculated with the port’s own formulas.</text>
+<line x1="78.0" y1="302.0" x2="878.0" y2="302.0" stroke="#303030" stroke-width="1"/>
+<text x="68.0" y="307.0" font-size="13" fill="#a8a7a2" text-anchor="end" font-weight="400">0 %</text>
+<line x1="78.0" y1="223.7" x2="878.0" y2="223.7" stroke="#303030" stroke-width="1"/>
+<text x="68.0" y="228.7" font-size="13" fill="#a8a7a2" text-anchor="end" font-weight="400">20 %</text>
+<line x1="78.0" y1="145.5" x2="878.0" y2="145.5" stroke="#303030" stroke-width="1"/>
+<text x="68.0" y="150.5" font-size="13" fill="#a8a7a2" text-anchor="end" font-weight="400">40 %</text>
+<text x="78.0" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">0.0 s</text>
+<text x="201.1" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">0.3 s</text>
+<text x="324.2" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">0.6 s</text>
+<text x="447.2" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">0.9 s</text>
+<text x="570.3" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">1.2 s</text>
+<text x="693.4" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">1.5 s</text>
+<text x="816.5" y="324.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">1.8 s</text>
+<text x="478.0" y="348.0" font-size="13" fill="#a8a7a2" text-anchor="middle" font-weight="400">time</text>
+<text x="78.0" y="110.0" font-size="13" fill="#a8a7a2" text-anchor="start" font-weight="400">how much the picture is softened</text>
+<rect x="160.1" y="122.0" width="437.6" height="180.0" rx="0" fill="#ffffff" fill-opacity="0.05"/>
+<text x="378.9" y="146.0" font-size="14" fill="#f2f2f0" text-anchor="middle" font-weight="400">walking</text>
+<text x="119.0" y="288.0" font-size="14" fill="#f2f2f0" text-anchor="middle" font-weight="400">still</text>
+<text x="809.6" y="288.0" font-size="14" fill="#f2f2f0" text-anchor="middle" font-weight="400">still</text>
+<polyline points="78.0,145.5 84.8,145.5 91.7,145.5 98.5,145.5 105.4,145.5 112.2,145.5 119.0,145.5 125.9,145.5 132.7,145.5 139.5,145.5 146.4,145.5 153.2,145.5 160.1,155.3 166.9,165.0 173.7,174.8 180.6,184.6 187.4,194.4 194.2,204.2 201.1,214.0 207.9,223.7 214.8,233.5 221.6,243.3 228.4,253.1 235.3,262.9 242.1,272.7 248.9,282.4 255.8,292.2 262.6,302.0 269.5,302.0 276.3,302.0 283.1,302.0 290.0,302.0 296.8,302.0 303.6,302.0 310.5,302.0 317.3,302.0 324.2,302.0 331.0,302.0 337.8,302.0 344.7,302.0 351.5,302.0 358.3,302.0 365.2,302.0 372.0,302.0 378.9,302.0 385.7,302.0 392.5,302.0 399.4,302.0 406.2,302.0 413.0,302.0 419.9,302.0 426.7,302.0 433.6,302.0 440.4,302.0 447.2,302.0 454.1,302.0 460.9,302.0 467.7,302.0 474.6,302.0 481.4,302.0 488.3,302.0 495.1,302.0 501.9,302.0 508.8,302.0 515.6,302.0 522.4,302.0 529.3,302.0 536.1,302.0 543.0,302.0 549.8,302.0 556.6,302.0 563.5,302.0 570.3,302.0 577.1,302.0 584.0,302.0 590.8,302.0 597.7,292.5 604.5,282.7 611.3,272.9 618.2,263.1 625.0,253.3 631.8,243.5 638.7,233.8 645.5,224.0 652.4,214.2 659.2,204.4 666.0,194.6 672.9,184.8 679.7,145.7 686.5,164.8 693.4,145.5 700.2,145.5 707.1,145.5 713.9,145.5 720.7,145.5 727.6,145.5 734.4,145.5 741.2,145.5 748.1,145.5 754.9,145.5 761.8,145.5 768.6,145.5 775.4,145.5 782.3,145.5 789.1,145.5 795.9,145.5 802.8,145.5 809.6,145.5 816.5,145.5 823.3,145.5 830.1,145.5 837.0,145.5 843.8,145.5 850.6,145.5 857.5,145.5 864.3,145.5 871.2,145.5 878.0,145.5" fill="none" stroke="#338ced" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

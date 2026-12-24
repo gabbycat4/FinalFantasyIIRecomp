@@ -1,37 +1,24 @@
-The first public release of **Final Fantasy II Recompiled: Easy on the Eyes**: a native PC port of the SNES game, made for comfortable play on LED monitors and plasma/CRT TVs.
+**Final Fantasy II: Widescreen, Easy on the Eyes** for Linux (AppImage). Bring your own ROM of *Final Fantasy II* (USA), version 1.1.
 
-### What's in it
+**New: widescreen**
+- 16:9 for the world map, airships, the Lunar Whale, the moon, towns, castles, caves and battles: more of the game at the sides, not a stretched picture
+- Townspeople, parked ships and the hovercraft are there at the sides too
+- Doors and stairs close over the whole wide picture
+- In battle the party runs all the way off the screen, and enemies slide in from the real edge
+- Menus, shops and the battle boxes fill the screen
+- One new row in the Comfort menu switches between 16:9 and the original shape
 
-- **240 pictures a second** with in-between pictures put together on the graphics card, menus included. Every frame is checked against the game's own picture.
-- **Smooth menus:** choosing a character for Equip or Magic glides instead of stepping.
-- **The airship view at your screen's full resolution**, from the game's own map art: no more sparkling forests, and smooth take-off and landing.
-- **Monitor or TV, one switch:** Monitor (120/240) or TV 60 Hz / TV fill for a plasma or CRT, paced by the TV itself.
-- **Soft camera** and **smooth movers:** every start and stop is eased; townspeople, water and mist move evenly.
-- **Still softening:** no flash at every start and stop on LED/LCD monitors (Medium by default). See the README for how it works.
-- **Dash:** hold X (or L1 / R1) to move twice as fast.
-- **Battle speed:** Normal, 2x or 3x, sound included.
-- **Random battles:** Normal, Fewer or Rare.
-- **A calm screen:** no zoom before battles, no Exit spell flashes, no earthquake shake. Each one can be turned back on.
-- **Comfort menu** (Ctrl+M or Select + L), save states with pictures (F11), rewind (F12).
+**New: fixed in both shapes**
+- From the Lunar Whale, the top right corner no longer shows land from the other side of the world (the original game does that)
+- Floors that hurt you no longer turn the whole room red (Map flashes: Calm)
+- The parked Lunar Whale stays in one piece while you land
 
-### Please know
+**Good to know**
+- Widescreen is on by default. Turn it off with Comfort menu (Ctrl+M or Select + L) → Widescreen → Off, then restart.
+- It needs Screen on *Monitor* and 120 or 240 pictures a second. TV mode keeps the original shape.
+- The title screen, the opening and the trip through space still have black sides.
+- Updating: just replace the old AppImage. Your settings, saves and save states stay.
+- It has not been played from start to finish yet. Save often, and please report anything odd on the Issues page.
+- Needs a recent Linux with glibc 2.43 or newer, such as up-to-date Arch, CachyOS or Fedora 44. No Windows build: it could not be tested.
 
-It has been played from a new game to Mt. Ordeals, and with later saves up to the Lunar Subterrane, but **not from start to finish yet**. Save often, and report anything odd on the Issues page.
-
-### Download and play (Linux)
-
-You need your own dump of **Final Fantasy II (USA), version 1.1** (CRC32 `23084fcd`). This download contains no ROM; the game asks for yours the first time it starts and checks that it is the right one.
-
-1. Download **FinalFantasyII-EasyOnTheEyes-0.1.0-x86_64.AppImage**.
-2. Make it executable: right-click, *Properties*, *Permissions*, tick *Allow executing as program* (or `chmod +x FinalFantasyII-EasyOnTheEyes-0.1.0-x86_64.AppImage`).
-3. Double-click it and pick your ROM when asked.
-
-Settings and saves are kept in `~/.local/share/FF2EyeComfort`. On a 60 Hz monitor, set Comfort menu -> Pictures/sec to 60; on a plasma or CRT, set Screen to TV 60 Hz and restart.
-
-The AppImage is built on CachyOS with SDL 3 inside and needs a current Linux (CachyOS, Arch, the latest Fedora) and OpenGL 3.3.
-
-**No Windows build** for this version: it could not be tested. The source code is here, with untested steps for building it on Windows in the README.
-
-### Controls
-
-Ctrl+M or Select + L opens the Comfort menu. Alt+Enter fullscreen, Tab fast forward, Shift+F1..F10 save state, F1..F10 load, F11 save states with pictures, F12 rewind.
+The [README](https://github.com/gabbycat4/FinalFantasyIIRecomp#readme) explains how every trick works, now with pictures.
