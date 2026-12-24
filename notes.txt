@@ -628,3 +628,33 @@ WIDE STEP 2 RESULT (run-wide1.log, rec1: 1394 dumps with WRAM + motion.bin, 7074
        BATTLES: 2 backgrounds in 91 dumps: rocks (underworld / kind 1, rows repeat every 6, 2 or 1 tiles) and grassland with lake (kind 0, sky / mountains every 6 tiles, the paths in the grass do NOT repeat). Parked sprites again
        only OAM slots 6-9 at x -20 (91 of 91). TOWNS: no sprite outside the old picture in 331 dumps. World map: 7 dumps with sprites at slots 85-94 just outside (not looked at yet; probably map objects).
        Still missing: more battle backgrounds (caves, castles, moon): they can be read out of the ROM instead. Survey program: FF2_widescreen/harness/rec_survey.py. READY TO COMMIT.
+       Step 2 committed and pushed (141815b).
+WIDE STEP 3 THE WIDE FRAME, WORLD MAP AND AIRSHIP (Dec 24; written, not built / played yet). FF2_WIDE=0 = off (as before); monitor with GPU layers only, never in TV mode. Backups FF2_widescreen/before-step3/.
+       ff2_screen.c Ff2Screen_Wide(): smooth last step to the screen, Whole pixels has no effect. ff2_layers.c: EVERY picture is shown in the 342 x 224 frame: the world map fills it (sides from the plane in video
+       memory), towns / battles / menus / title sit in the middle with black sides for now. Textures LW = 342 + 32, screen x in column x + XOFF. A field that cannot be built = plain picture + the LAST SIDES (KeepSides / PlainWide);
+       no layers at all (the first pictures, one after the calm battle start) = SubmitBare, same frame. Both layer files with -O3.
+       The AIRSHIP is wide in this step already (the plan had it later): else the sides would go black at every take-off and landing. The trip through space (one zoom for all lines) stays narrow.
+       PARKED SHIPS on foot: $1718 hovercraft, $171C Enterprise, $1720 Falcon, $1724 moon ship (on, X, Y, world); fixed slots 96 / 91 / 85 / 104 and offsets (motion.bin). The game draws them to ~48 px beyond the edge, the
+       wide picture sees 59: AddShips fills in the missing sprites. OAM x 256..447 counts as right of the picture there.
+       KNOWN, for later: (a) flying, things on the map (slots 120-127) have an 8 bit x and vanish at the OLD edges; (b) the top line of the airship view is 1026 px of a 1024 px plane, and the air camera trails up to 28 px more:
+       a small wrong piece of land is possible in the two top corners at full speed; (c) parked chocobos ($1710, $1714) not looked at.
+       Offline (real code, sanitizers, 2190 recorded fields of rec1 / dump1 / dump2): widescreen off = pixel-identical to before; on: WRONG 0, middle identical but for columns 0 and 255 (hidden by the game's window, now map).
+       Real opengl.c at 1920 x 1080 (software GL): walking and flying without gaps at the edges; plain picture with the last sides = 0 px different from the layers (found and fixed there: two dark lines at the old edges).
+       Build -O3: 1.46 ms mean / 4.45 max wide, 1.26 / 4.72 narrow. Pictures: FF2_widescreen/shots/step3.png, step3gl.png. Test programs: harness/f3.c, g3.c.
+       WATCH in the log: "SIDES GONE 0", "camera jumps", WRONG 0.
+WIDE STEP 3 RESULT (run-wide2.log, 16573 fields, 2 battles, 3182 airship fields): user "everything else was normal", one glitch (below). WRONG 0 of 14239, 0 audio gaps, build 2.907 + check 0.438 ms (max 12.954), 6116 fields wide,
+       longest gap 24.1 ms (save states were used). SIDES GONE 2 = the trip to the moon (one zoom for all lines, 254). CAMERA JUMPS 10, up to 6.1 px, all on a door's mosaic (not new, now counted): to do.
+WIDE STEP 3b (Dec 24; written, not built / played yet). Backup FF2_widescreen/before-step3b/.
+       - DAMAGE FLOOR (Cavetoleftintheunderground.mp4: the room turns red for 8 fields, again and again; not caused by the widescreen). $00:A65A sets $06C4 on the first 8 of 16 fields of a step ($067B bit 3 clear, $06C1 = damage floor):
+         the map's 128 colours come from $0BDB (inverted, halved, $15:C6DB) instead of $0CDB. My FlashHold (Step 5g) froze the picture for 6 fields, took the red one as the new normal and froze again. Now (map flashes Calm)
+         Recolour(): such a field is built with the colours of $0CDB: no flash, the map glides on. Self-check there: every built colour must always meet the same colour in the picture. Original = the game's flash.
+         Offline: 282 of 286 recorded town fields come out exactly as with the normal colours; 4 (rooms darkened by colour math) fall back to the plain picture; a picture shifted by 5 px is refused in 281 of 286.
+       - A picture that starts to zoom right after the wide map (leaving for the moon) stays wide while the plane covers it (zoom up to 766).
+       Offline: widescreen off = identical to the build before widescreen; on: WRONG 0, SIDES GONE 0. Test program harness/f4.c.
+SAVES (Dec 24): the user's in-game save "disappeared". Cause: a SAVE STATE holds the in-game saves of its own time; loading an old one (Dec 15: slots 2-4 empty) puts those back, and closing the game writes them to save.srm. Restored: slot 1
+       as it was, slot 2 (new game, Cecil level 17) from saves-before-wide, slot 3 (Dec 24, world map) from the recording of step 2 (f000653: the load menu's copy, two clock bytes set back, the game's checksum fits).
+       Copies: FF2_widescreen/saves-after-glitch-Dec24, save-restored-Dec24.srm. State slot 1 (castle) was saved over with a new castle state; the old one is in saves-before-wide/save1.sav.
+       IDEA: when a state is loaded, keep a copy of the current in-game saves first.
+WIDE STEP 3b RESULT (run-wide3.log, 4897 fields): user "It worked perfect". 73 inverted fields shown in the map's own colours; WRONG 0 of 4418, SIDES GONE 0, 0 audio gaps, 6 late of 19104 pictures, longest gap 10.4 ms.
+       Save state slot 0 (F1) = the cave, map $45, standing on the damage floor ($06C1 = 5), in-game slots 1-3 inside: good for tests. (The old slot 0, the moon ship, is in saves-before-wide.) Copy: FF2_widescreen/saves-after-step3b.
+       Steps 3 + 3b READY TO COMMIT. Next: step 4, battles wide + menus stretched.

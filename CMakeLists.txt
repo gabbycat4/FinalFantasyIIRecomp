@@ -56,6 +56,9 @@ add_executable(FinalFantasyIISNESRecomp
     src/ff2_wide.c
 )
 
+# The layer builder draws a third more columns for the wide picture (as in Mystic Quest).
+set_source_files_properties(src/ff2_layers.c src/ff2_wide.c PROPERTIES COMPILE_OPTIONS "-O3")
+
 # ROM identity. rom_identity.txt is the one place the digests live: the build
 # turns it into snesrecomp_rom_identity.h (SNESRECOMP_ROM_EXPECTED_SHA256 and
 # friends) for src/main.c, and tools/regen.sh, scripts/package_release.sh and

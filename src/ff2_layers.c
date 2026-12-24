@@ -43,7 +43,13 @@
 
 #define NL FF2_FIELD_LINES
 #define MARGIN 16
-#define LW (256 + 2 * MARGIN)
+/* WIDESCREEN step 3 (Dec 24): the picture is WIDE = 342 px, 43 more on each side. The textures always have room
+ * for it (screen x sits in column x + XOFF); with widescreen off, or on a screen that does not fill it yet, only the
+ * part around the old 256 px is built and shown. See "widescreen" below. */
+#define EXT 43
+#define WIDE (256 + 2 * EXT)
+#define XOFF (MARGIN + EXT)
+#define LW (WIDE + 2 * MARGIN)
 #define LH (NL + 2 * MARGIN)
 
 extern uint8_t g_ram[];              /* common_rtl.h; main thread with the guest idle only */
@@ -70,6 +76,8 @@ static int s_valid;                 /* this field's layers passed the self-check
  * One picture (4 ms at 240) more latency, the same positions. */
 typedef struct {
     Texel bg[NBG][LH][LW], obj[LH][LW], grp[MAX_GROUPS][LH][LW], backdrop[NL][256];
+    Texel wback[NL][WIDE];              /* widescreen: backdrop */
+    uint32_t wover[NL][WIDE];           /* widescreen: overlay (black sides, blank lines) or a plain picture */
     uint32_t overlay[NL][256], lut[32768];
     /* FF2 airship: this field's Mode 7 plane, palette and zoom, laid out as the engine's MODE7 layer
      * wants it (opengl.h): VRAM, CGRAM at 0x8000, zoom x16 at 0x8100, previous zoom at 0x8200 */
@@ -185,6 +193,39 @@ static unsigned s_holds;
 static int s_fhold, s_calm_flash = -1;  /* calm map flashes (FlashHold): fields held in a row, 0 = not holding */
 static unsigned s_flashes;
 static unsigned long long s_quake_fields;
+
+/* ---- widescreen (from Mystic Quest, Dec 23) -------------------------------------------------
+ * EVERY picture is shown in the 342 frame, so that nothing on the screen ever changes its place or size by itself:
+ * the world map (on foot, hovercraft, chocobo, airship) fills it; towns, battles, menus and the title sit in the
+ * middle with black sides (until their steps). The middle 256 px are self-checked as before.
+ *   s_wide     widescreen is on (Ff2Screen_Wide)
+ *   s_wmap     this field fills the wide picture
+ * World map: the 1024 x 1024 plane in video memory is right for 11 tiles and more on both sides (run-wide1), so the
+ * sides are simply read from it; never from WRAM, which holds the next map one moment early.
+ * A field that cannot be built as layers shows the plain picture in the middle with the LAST SIDES beside it
+ * (s_side), so the sides never blink. */
+static int s_wide = -1, s_wmap;
+static int s_colx0 = -MARGIN, s_colx1 = 256 + MARGIN;     /* screen columns built for the BGs */
+static uint16_t s_side[NL][WIDE];                         /* the last wide picture's sides: SNES colour | 0x8000, 0 = black */
+static int s_side_ok;
+static unsigned s_side_frame, s_side_shown;               /* built / last shown (held) at */
+static unsigned long long s_w_maps, s_w_narrow, s_w_held, s_w_black, s_w_ships, s_w_bare;
+static unsigned s_w_lost, s_cam_jumps;
+static float s_cam_jump_max;
+/* Copied on the main thread with the guest idle (Ff2Layers_AfterField); the builder reads it. */
+static struct { uint8_t kind, ride, px, py, ship[16]; int fx; } s_world;   /* $1700, $1704, $1706/7, $1718-$1727, $0685 */
+/* DAMAGE FLOORS (Dec 24, user's video of the cave west of the dwarves: "the screen flashes and it messes up"). $00:A65A: on
+ * the first 8 of the 16 fields of every step on such a floor the game loads the map's 128 colours from $0BDB instead of
+ * $0CDB ($06C4; $15:C6DB: inverted and halved; the crystal of the moon ship uses it too). FlashHold froze the picture for 6
+ * fields, then took the red colours as the new normal and froze again. With map flashes on Calm such a field is now
+ * built with the map's own colours: no flash, and the map glides on. The self-check cannot compare colours then; it
+ * checks that every built colour always meets the same colour in the game's picture (the same shapes). */
+static int s_recolour;              /* this field: built with the normal colours, f->pic has the inverted ones */
+static uint16_t s_inv[128];         /* the inverted colours */
+static unsigned long long s_recoloured;
+/* The sprites of this field: the game's OAM, and on the world map parked ships further out than the game looks. */
+static uint16_t s_oam[256];
+static uint8_t s_ohigh[32];
 void Ff2Layers_ComfortChanged(void)
 {
     if (s_ease >= 0) {
@@ -444,7 +485,7 @@ static void SubBake(const Ff2Field *f, int bg)
         const int y = sy < 0 ? 0 : sy >= NL ? NL - 1 : sy;
         if (!SubMathOn(f, y, bg)) continue;
         const unsigned cga = CGADSUB(y), fix = FIXCOL(y) & 0x7fff;
-        for (int lx = 0; lx < LW; lx++) {
+        for (int lx = XOFF + s_colx0; lx < XOFF + s_colx1; lx++) {
             uint16_t *t = s_bg[bg][ly][lx];
             if (!(t[0] & 0x8000)) continue;
             if (bg == 1) s_bgraw[ly][lx] = t[0];
@@ -464,7 +505,7 @@ static void SubBake(const Ff2Field *f, int bg)
                     u = v;
                     break;
                 }
-            } else if (bg == 1 && sy >= 0 && sy < NL && lx >= MARGIN && lx < MARGIN + 255 &&
+            } else if (bg == 1 && sy >= 0 && sy < NL && lx >= XOFF && lx < XOFF + 255 &&
                        (u[0] & s_bg[0][ly][lx + 1][0] & 0x8000))
                 detail += ColourStep(u[0], s_bg[0][ly][lx + 1][0]);
             if (u[0] & 0x8000) t[0] = SubMath(cga, t[0] & 0x7fff, u[0] & 0x7fff, (cga & 0x40) != 0);
@@ -649,16 +690,16 @@ static void AirProject(const AirParams *A, double x, double y, double sx, double
  * the scroll (H - X0 stays -120), and with a zoom the centre term moves the view 1:1 in map px while the
  * H term moves it by A/256 - shifting H alone made the in-betweens 1.5-3x too far (blur, then shaking). */
 static void AirRow(const uint16_t *vram, const uint16_t *cgram, int line, int a, int h, int v,
-                   int x0, int y0, int sxq, int syq, Texel *out)
+                   int x0, int y0, int sxq, int syq, int xa, int n, Texel *out)
 {
     const uint16_t depth = (uint16_t)(3 << 12 | 0xfff);
     const int ch = AirClip(h - x0), cv = AirClip(v - y0);
     const uint32_t startx = (uint32_t)((a * ch) & ~63) + (uint32_t)(x0 * 256 + sxq);
     const uint32_t starty = (uint32_t)((a * line) & ~63) + (uint32_t)((a * cv) & ~63) +
                             (uint32_t)(y0 * 256 + syq);
-    uint32_t xpos = startx;
+    uint32_t xpos = startx + (uint32_t)(a * xa);          /* from screen x = xa on */
     const uint32_t ypos = starty;
-    for (int x = 0; x < 256; x++, xpos += (uint32_t)a) {
+    for (int x = 0; x < n; x++, xpos += (uint32_t)a) {
         const unsigned tile = vram[((ypos >> 11 & 0x7f) * 128 + (xpos >> 11 & 0x7f)) & 0x7fff] & 0xff;
         const unsigned pix = vram[(tile * 64 + (ypos >> 8 & 7) * 8 + (xpos >> 8 & 7)) & 0x7fff] >> 8;
         out[x][0] = pix ? (uint16_t)((cgram[pix] & 0x7fff) | 0x8000) : 0;
@@ -811,7 +852,7 @@ static void BuildBg(const Ff2Field *f, int bg)
             for (int sy = 0; sy < NL; sy++) {
                 if (!s_air.a[sy]) continue;
                 AirRow(f->vram, f->cgram, sy + 1, s_air.a[sy], s_air.h, s_air.v,
-                       s_air.x0, s_air.y0, 0, 0, &s_bg[0][sy + MARGIN][MARGIN]);
+                       s_air.x0, s_air.y0, 0, 0, s_wmap ? -EXT : 0, s_wmap ? WIDE : 256, &s_bg[0][sy + MARGIN][s_wmap ? MARGIN : XOFF]);
                 any = 1;
             }
             s_cur.rigid[0] = 0; s_cur.key[0] = 1u << 29;
@@ -855,14 +896,14 @@ static void BuildBg(const Ff2Field *f, int bg)
         if (rigid) {
             if (!(TM(y) & (1 << bg))) continue;             /* rigid and off everywhere */
             if (sy >= 0 && sy < NL && s_odd[sy])            /* a line with its own scroll */
-                any |= BgRow(f, y, bg, (unsigned)(sy + 1 + VS(y, bg)), (unsigned)(HS(y, bg) - MARGIN), LW, &s_bg[bg][ly][0]);
+                any |= BgRow(f, y, bg, (unsigned)(sy + 1 + VS(y, bg)), (unsigned)(HS(y, bg) + s_colx0), s_colx1 - s_colx0, &s_bg[bg][ly][XOFF + s_colx0]);
             else if (m7)
-                any |= Mode7Row(f, (unsigned)(sy + 1 + vs), (unsigned)(hs - MARGIN), LW, &s_bg[bg][ly][0]);
+                any |= Mode7Row(f, (unsigned)(sy + 1 + vs), (unsigned)(hs + s_colx0), s_colx1 - s_colx0, &s_bg[bg][ly][XOFF + s_colx0]);
             else
-                any |= BgRow(f, y, bg, (unsigned)(sy + 1 + vs), (unsigned)(hs - MARGIN), LW, &s_bg[bg][ly][0]);
+                any |= BgRow(f, y, bg, (unsigned)(sy + 1 + vs), (unsigned)(hs + s_colx0), s_colx1 - s_colx0, &s_bg[bg][ly][XOFF + s_colx0]);
         } else {
             if (sy < 0 || sy >= NL || (INIDISP(y) & 0x80) || !(TM(y) & (1 << bg))) continue;
-            any |= BgRow(f, y, bg, (unsigned)(sy + 1 + VS(y, bg)), (unsigned)HS(y, bg), 256, &s_bg[bg][ly][MARGIN]);
+            any |= BgRow(f, y, bg, (unsigned)(sy + 1 + VS(y, bg)), (unsigned)HS(y, bg), 256, &s_bg[bg][ly][XOFF]);
         }
     }
     /* FF2: sub-screen math baked here, before the trailing edges are copied (those are already baked).
@@ -875,7 +916,8 @@ static void BuildBg(const Ff2Field *f, int bg)
      * holds what was there. Take the trailing margins from the previous field's texture
      * (same world place: shifted by this field's move), where they were on screen or copied
      * the same way; the leading margins and the screen itself stay freshly built. */
-    if (rigid && any && s_prevbank && s_prev.ok && s_prev.rigid[bg] && s_prev.key[bg] == s_cur.key[bg]) {
+    /* (the wide world map: its plane is right all around, nothing to keep) */
+    if (rigid && any && !(m7 && s_wmap) && s_prevbank && s_prev.ok && s_prev.rigid[bg] && s_prev.key[bg] == s_cur.key[bg]) {
         int dx = (hs - s_prev.hs[bg]) & (s_cur.ww[bg] - 1), dy = (vs - s_prev.vs[bg]) & (s_cur.wh[bg] - 1);
         if (dx >= s_cur.ww[bg] / 2) dx -= s_cur.ww[bg];
         if (dy >= s_cur.wh[bg] / 2) dy -= s_cur.wh[bg];
@@ -885,14 +927,14 @@ static void BuildBg(const Ff2Field *f, int bg)
                 const int top = ly < MARGIN, bottom = ly >= MARGIN + NL;
                 const int oy = ly + dy;
                 if (oy < 0 || oy >= LH) continue;
-                for (int lx = 0; lx < LW; lx++) {
-                    const int left = lx < MARGIN, right = lx >= MARGIN + 256;
+                for (int lx = XOFF - MARGIN; lx < XOFF + 256 + MARGIN; lx++) {
+                    const int left = lx < XOFF, right = lx >= XOFF + 256;
                     if (!((top && dy >= 0) || (bottom && dy <= 0) || (left && dx >= 0) || (right && dx <= 0))) {
-                        if (!left && !right) lx = MARGIN + 255;          /* skip the screen part */
+                        if (!left && !right) lx = XOFF + 255;          /* skip the screen part */
                         continue;
                     }
                     const int ox = lx + dx;
-                    if (ox < 0 || ox >= LW) continue;
+                    if (ox < XOFF - MARGIN || ox >= XOFF + 256 + MARGIN) continue;
                     s_bg[bg][ly][lx][0] = old[oy][ox][0];
                     s_bg[bg][ly][lx][1] = old[oy][ox][1];
                 }
@@ -998,11 +1040,11 @@ static void BoxPicture(const MenuBox *b, Texel (*src)[LW], double u, Texel (*out
         const int by = !iny ? 0 : y - e[1] < 8 ? y - e[1] : e[3] - y <= 8 ? 24 - (e[3] - y) : -1;
         const int oldy = y >= b->cur[1] + 8 && y < b->cur[3] - 8;
         for (int lx = 0; lx < LW; lx++) {
-            const int x = lx - MARGIN, inx = x >= e[0] && x < e[2], wasx = x >= b->cur[0] && x < b->cur[2];
+            const int x = lx - XOFF, inx = x >= e[0] && x < e[2], wasx = x >= b->cur[0] && x < b->cur[2];
             if (iny && inx) {
                 const int bx = x - e[0] < 8 ? x - e[0] : e[2] - x <= 8 ? 24 - (e[2] - x) : -1;
                 if (bx < 0 && by < 0 && oldy && x >= b->cur[0] + 8 && x < b->cur[2] - 8) continue;   /* inside: as it is */
-                memcpy(out[ly][lx], b->art[by < 0 ? 8 + (ly & 7) : by][bx < 0 ? 8 + (lx & 7) : bx], sizeof(Texel));
+                memcpy(out[ly][lx], b->art[by < 0 ? 8 + (ly & 7) : by][bx < 0 ? 8 + (x & 7) : bx], sizeof(Texel));
             } else if (wasy && wasx) out[ly][lx][0] = out[ly][lx][1] = 0;
         }
     }
@@ -1032,6 +1074,48 @@ static int GroupFor(int dx, int dy, int hud, const float lp[2], const float lc[2
     return g;
 }
 
+/* OAM x (9 bits). On the wide world map 256..447 lie at the right of the old picture, not far at the left. */
+static int ObjX(int idx)
+{
+    const int x = (s_oam[idx] & 0xff) | (((s_ohigh[idx >> 3] >> (idx & 7)) & 1) << 8);
+    return x >= (s_wmap ? 448 : 256) ? x - 512 : x;
+}
+/* World map, wide: a parked ship just outside the old picture. The game draws it to about 48 px beyond the edge (motion.bin
+ * of run-wide1: always the same slots, tiles and offsets from its map tile), the wide picture sees 59 px: the
+ * missing sprites go into the slots the game uses itself, so nothing pops in or changes hands visibly. */
+static void AddShips(const Ff2Field *f)
+{
+    static const struct { uint8_t slot, n; signed char at[8][2]; uint16_t tile[8]; } kShip[4] = {
+        {96, 4, {{0, 1}, {8, 1}, {0, 9}, {8, 9}}, {0x3858, 0x3859, 0x385a, 0x385b}},                 /* hovercraft */
+        {91, 4, {{0, 1}, {8, 1}, {0, 9}, {8, 9}}, {0x3888, 0x3889, 0x388a, 0x388b}},                 /* Enterprise */
+        {85, 5, {{-8, 9}, {0, 1}, {8, 1}, {0, 9}, {8, 9}}, {0x3cf0, 0x3ce8, 0x3ce9, 0x3cea, 0x3ceb}},   /* Falcon */
+        {104, 8, {{-8, -2}, {0, -2}, {8, -2}, {16, -2}, {-8, 6}, {0, 6}, {8, 6}, {16, 6}},              /* moon ship */
+                 {0x2f22, 0x2f23, 0x2f24, 0x2f25, 0x2f26, 0x2f27, 0x2f28, 0x2f0d}}};
+    if (!s_wmap || s_air.on || s_world.kind > 2 || s_world.fx || !(TM(NL / 2) & 0x10)) return;
+    int any = 0;                                    /* the game shows its sprites (not entering or leaving) */
+    for (int i = 81; i < 112 && !any; i++) any = (s_oam[2 * i] >> 8) < NL;
+    if (!any) return;
+    for (int k = 0; k < 4; k++) {
+        const uint8_t *q = &s_world.ship[4 * k];
+        if (!q[0] || q[3] != s_world.kind || s_world.ride == k + 3) continue;
+        if (abs((int8_t)(uint8_t)(q[1] - s_world.px)) > 16 || abs((int8_t)(uint8_t)(q[2] - s_world.py)) > 14) continue;
+        const int sx = Wrap(q[1] * 16 - s_cur.hs[0], 1024), sy = Wrap(q[2] * 16 - s_cur.vs[0] - 1, 1024);
+        int put = 0;
+        for (int i = 0; i < kShip[k].n; i++) {
+            const int x = sx + kShip[k].at[i][0], y = sy + kShip[k].at[i][1], idx = 2 * (kShip[k].slot + i);
+            if ((x > -8 && x < 256) || x <= -XOFF - 8 || x >= 256 + XOFF || y <= -8 || y >= NL) continue;
+            const int have = s_oam[idx] >> 8;
+            if (have < NL || have > 248) continue;                               /* the game draws it */
+            s_oam[idx] = (uint16_t)((x & 0xff) | (y & 0xff) << 8);
+            s_oam[idx + 1] = kShip[k].tile[i];
+            s_ohigh[idx >> 3] = (uint8_t)((s_ohigh[idx >> 3] & ~(3 << (idx & 7))) | ((x >> 8) & 1) << (idx & 7));
+            put = 1;
+        }
+        s_w_ships += (unsigned)put;
+    }
+    (void)f;
+}
+
 static void GroupSprites(const Ff2Field *f)
 {
     static const uint8_t sizes[8][2] = {{8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{16,32},{16,32}};
@@ -1044,11 +1128,10 @@ static void GroupSprites(const Ff2Field *f)
     s_grp_lp[0][0] = s_grp_lp[0][1] = s_grp_lc[0][0] = s_grp_lc[0][1] = 0;
     for (int slot = 0; slot < 128; slot++) {
         const int idx = slot * 2;
-        int x = (f->oam[idx] & 0xff) | (((f->high[idx >> 3] >> (idx & 7)) & 1) << 8);
-        if (x >= 256) x -= 512;
-        const int y = f->oam[idx] >> 8;
-        const int size = sizes[obsel >> 5][(f->high[idx >> 3] >> ((idx & 7) + 1)) & 1];
-        const int vis = x + size > 0 && x < 256 && (y < NL || y + size > 256);
+        const int x = ObjX(idx);
+        const int y = s_oam[idx] >> 8;
+        const int size = sizes[obsel >> 5][(s_ohigh[idx >> 3] >> ((idx & 7) + 1)) & 1];
+        const int vis = x + size > (s_wmap ? -XOFF : 0) && x < (s_wmap ? 256 + XOFF : 256) && (y < NL || y + size > 256);
         s_cur.x[slot] = x; s_cur.y[slot] = y; s_cur.vis[slot] = vis;
         s_slot_group[slot] = 0;
         if (s_air.on && s_air.scene) {              /* stars: where the game puts them */
@@ -1188,7 +1271,7 @@ static unsigned ObjMath(const Ff2Field *f, int sy, int sx, unsigned col)
         unsigned z = 0; int found = 0;
         for (int bg = 0; bg < 3; bg++) {
             if (!(TS(sy) & (1 << bg))) continue;
-            const uint16_t *t = s_bg[bg][sy + MARGIN][sx + MARGIN];
+            const uint16_t *t = s_bg[bg][sy + MARGIN][sx + XOFF];
             if ((t[0] & 0x8000) && (!found || t[1] > z)) { z = t[1]; c2 = t[0] & 0x7fff; found = 1; }
         }
         if (!found) { c2 = FIXCOL(sy) & 0x7fff; half = 0; }
@@ -1219,23 +1302,23 @@ static void WadeBake(const Ff2Field *f)
         if (!SubMathOn(f, sy, 0) && !SubMathOn(f, sy, 1)) continue;
         const unsigned cga = CGADSUB(sy);
         for (int sx = 0; sx < 256; sx++) {
-            uint16_t *o = s_obj[sy + MARGIN][sx + MARGIN];
+            uint16_t *o = s_obj[sy + MARGIN][sx + XOFF];
             if (!(o[0] & 0x8000)) continue;
             unsigned z = 0; int top = -1;
             for (int bg = 0; bg < 3; bg++) {
-                const uint16_t *t = s_bg[bg][sy + MARGIN][sx + MARGIN];
+                const uint16_t *t = s_bg[bg][sy + MARGIN][sx + XOFF];
                 if ((t[0] & 0x8000) && t[1] > z) { z = t[1]; top = bg; }
             }
             if (top < 0 || top > 1 || (((unsigned)(o[1] & 0xf000) | 0xffe) > z)) continue;  /* OBJ on top */
             if (!SubMathOn(f, sy, top)) continue;
-            const uint16_t *u = s_bg[0][sy + MARGIN][sx + MARGIN];            /* sub screen: BG1, OBJ */
+            const uint16_t *u = s_bg[0][sy + MARGIN][sx + XOFF];            /* sub screen: BG1, OBJ */
             if ((u[0] & 0x8000) && !(((unsigned)(o[1] & 0xf000) | 0xffe) > u[1])) continue; /* BG1 wins */
-            const uint16_t raw = top == 1 ? s_bgraw[sy + MARGIN][sx + MARGIN]
-                                          : s_bg[0][sy + MARGIN][sx + MARGIN][0];
+            const uint16_t raw = top == 1 ? s_bgraw[sy + MARGIN][sx + XOFF]
+                                          : s_bg[0][sy + MARGIN][sx + XOFF][0];
             const uint16_t c = SubMath(cga, raw & 0x7fff, o[0] & 0x7fff, (cga & 0x40) != 0);
             const uint16_t d = (uint16_t)(((z & 0xf000) + 0x1000) | (o[1] & 0x0fff));
             o[0] = c; o[1] = d;
-            Texel *g = &s_grp[s_slot_group[(o[1] & 0x7f)]][sy + MARGIN][sx + MARGIN];
+            Texel *g = &s_grp[s_slot_group[(o[1] & 0x7f)]][sy + MARGIN][sx + XOFF];
             (*g)[0] = c; (*g)[1] = d;
             n++;
         }
@@ -1247,7 +1330,7 @@ static void WadeBake(const Ff2Field *f)
  * screen edges (Submit places and sizes it). No colour math: FF2's airship fields have none. */
 static void AirArt(const Ff2Field *f, int slot, int g)
 {
-    const int y0 = FirstVisible(f), size = s_grp_size[g], a1 = f->oam[slot * 2 + 1];
+    const int y0 = FirstVisible(f), size = s_grp_size[g], a1 = s_oam[slot * 2 + 1];
     const uint8_t obsel = OBSEL(y0);
     const unsigned adr1 = (unsigned)(obsel & 7) << 13, adr2 = adr1 + ((unsigned)((obsel & 0x18) + 8) << 9);
     const unsigned objadr = (a1 & 0x100) ? adr2 : adr1, palbase = 0x80 + 16 * ((a1 >> 9) & 7);
@@ -1279,46 +1362,45 @@ static void BuildObj(const Ff2Field *f, int what)
         if ((INIDISP(sy) & 0x80) || !(TM(sy) & 0x10)) continue;
         const int line = sy;
         const uint8_t obsel = OBSEL(sy);
-        int found[128], nf = 0, tiles = 0;
+        const int xl = s_wmap ? -XOFF : 0, xr = s_wmap ? 256 + XOFF : 256;        /* what the layers show */
+        int found[128], nf = 0, nin = 0, tiles = 0;
         const uint8_t start = (R(sy)[63] & 0x80) ? (R(sy)[62] & 0xfe) : 0;
         for (int i = 0; i < 128; i++) {
             const int idx = (uint8_t)(start + i * 2);
-            const uint8_t yy = (uint8_t)(f->oam[idx] >> 8);
+            const uint8_t yy = (uint8_t)(s_oam[idx] >> 8);
             const uint8_t row = (uint8_t)(line - yy);
-            const int big = (f->high[idx >> 3] >> ((idx & 7) + 1)) & 1;
+            const int big = (s_ohigh[idx >> 3] >> ((idx & 7) + 1)) & 1;
             const int size = sizes[obsel >> 5][big];
             if (row < size) {
-                int x = (f->oam[idx] & 0xff) | (((f->high[idx >> 3] >> (idx & 7)) & 1) << 8);
-                if (x >= 256) x -= 512;
-                if (x + size > 0 && x < 256) {
-                    if (nf >= 32 && !nolimits) break;
+                const int x = ObjX(idx);
+                if (x + size > xl && x < xr) {
+                    if (x + size > 0 && x < 256 && nin++ >= 32 && !nolimits) break;      /* the PPU counts its own 256 px */
                     found[nf++] = idx;
                 }
             }
         }
         for (int k = nf; k > 0; k--) {
             const int idx = found[k - 1];
-            uint8_t row = (uint8_t)(line - (f->oam[idx] >> 8));
-            const int big = (f->high[idx >> 3] >> ((idx & 7) + 1)) & 1;
+            uint8_t row = (uint8_t)(line - (s_oam[idx] >> 8));
+            const int big = (s_ohigh[idx >> 3] >> ((idx & 7) + 1)) & 1;
             const int size = sizes[obsel >> 5][big];
-            int x = (f->oam[idx] & 0xff) | (((f->high[idx >> 3] >> (idx & 7)) & 1) << 8);
-            if (x >= 256) x -= 512;
-            const int a1 = f->oam[idx + 1];
+            const int x = ObjX(idx);
+            const int a1 = s_oam[idx + 1];
             const unsigned adr1 = (unsigned)(obsel & 7) << 13, adr2 = adr1 + ((unsigned)((obsel & 0x18) + 8) << 9);
             const unsigned objadr = (a1 & 0x100) ? adr2 : adr1;
             if (a1 & 0x8000) row = (uint8_t)(size - 1 - row);
             const unsigned palbase = 0x80 + 16 * ((a1 >> 9) & 7);
             const int prio = (a1 >> 12) & 3;
             for (int col = 0; col < size; col += 8) {
-                if (col + x <= -8 || col + x >= 256) continue;
-                if (++tiles > 34 && !nolimits) break;
+                if (col + x <= xl - 8 || col + x >= xr) continue;
+                if (col + x > -8 && col + x < 256 && ++tiles > 34 && !nolimits) break;
                 const int usedcol = (a1 & 0x4000) ? size - 1 - col : col;
                 const int tile = ((((a1 & 0xff) >> 4) + (row >> 3)) << 4) | (((a1 & 0xf) + (usedcol >> 3)) & 0xf);
                 const unsigned a = (objadr + (unsigned)tile * 16 + (row & 7)) & 0x7fff;
                 const uint32_t plane = f->vram[a] | (uint32_t)f->vram[(a + 8) & 0x7fff] << 16;
                 for (int px = 0; px < 8; px++) {
                     const int sx = col + x + px;
-                    if (sx < 0 || sx >= 256) continue;
+                    if (sx < xl || sx >= xr) continue;
                     const int bit = (a1 & 0x4000) ? px : 7 - px;
                     const int c = (int)(((plane >> bit) & 1) | ((plane >> (8 + bit)) & 1) << 1 |
                                   ((plane >> (16 + bit)) & 1) << 2 | ((plane >> (24 + bit)) & 1) << 3);
@@ -1327,12 +1409,12 @@ static void BuildObj(const Ff2Field *f, int what)
                     if (palbase >= 0xc0 && (CGADSUB(sy) & 0x10) && ((CGWSEL(sy) >> 4) & 3) != 3)
                         t0 = (uint16_t)(ObjMath(f, sy, sx, t0 & 0x7fff) | 0x8000);
                     const uint16_t t1 = (uint16_t)((s_menu ? kObjDepth0 : kObjDepth)[prio] << 12 | (idx >> 1));
-                    if (what & 1) {
-                        s_obj[sy + MARGIN][sx + MARGIN][0] = t0;
-                        s_obj[sy + MARGIN][sx + MARGIN][1] = t1;
+                    if ((what & 1) && sx >= 0 && sx < 256) {
+                        s_obj[sy + MARGIN][sx + XOFF][0] = t0;
+                        s_obj[sy + MARGIN][sx + XOFF][1] = t1;
                     }
                     if ((what & 2) && !s_grp_air[s_slot_group[idx >> 1]]) {
-                        Texel *g = &s_grp[s_slot_group[idx >> 1]][sy + MARGIN][sx + MARGIN];
+                        Texel *g = &s_grp[s_slot_group[idx >> 1]][sy + MARGIN][sx + XOFF];
                         (*g)[0] = t0; (*g)[1] = t1;
                     }
                 }
@@ -1399,6 +1481,8 @@ static void EdgeOverlay(const Ff2Field *f, int y)
         if (hid[x] && !(s_overlay[y][x] >> 31)) {
             const uint8_t *q = row + (size_t)x * 4;
             s_overlay[y][x] = 0xff000000u | (uint32_t)q[2] << 16 | (uint32_t)q[1] << 8 | q[0];
+            for (int i = 0; s_recolour && i < 128; i++)
+                if (s_lut[s_inv[i]] == s_overlay[y][x]) { s_overlay[y][x] = s_lut[f->cgram[i] & 0x7fff]; break; }
             /* Dec 15 (user: the outer left and right of battles flicker): without this the overlay was
              * only submitted on fields with a forced-blank line, so the strips the game hides were
              * shown, and turned black whenever a plain picture came in between. */
@@ -1495,6 +1579,8 @@ static void ClipOverlay(const Ff2Field *f, int y)
 static long SelfCheck(const Ff2Field *f, int *fx, int *fy)
 {
     long bad = 0;
+    static uint32_t met[32768];         /* s_recolour: the picture's colour for each built colour */
+    if (s_recolour) memset(met, 0, sizeof met);
     for (int sy = 0; sy < NL; sy++) {
         const uint8_t *row = f->pic + (size_t)sy * f->pitch;
         for (int sx = 0; sx < 256; sx++) {
@@ -1505,21 +1591,29 @@ static long SelfCheck(const Ff2Field *f, int *fx, int *fy)
                 uint16_t col = s_backdrop[sy][sx][0] & 0x7fff;
                 unsigned z = s_backdrop[sy][sx][1];
                 for (int bg = 0; bg < (s_menu ? 4 : 3); bg++) {
-                    const uint16_t *t = s_bg[bg][sy + MARGIN][sx + MARGIN];
+                    const uint16_t *t = s_bg[bg][sy + MARGIN][sx + XOFF];
                     if ((t[0] & 0x8000) && t[1] > z) { z = t[1]; col = t[0] & 0x7fff; }
                 }
-                const uint16_t *o = s_obj[sy + MARGIN][sx + MARGIN];
+                const uint16_t *o = s_obj[sy + MARGIN][sx + XOFF];
                 if ((o[0] & 0x8000) && ((unsigned)(o[1] & 0xf000) | 0xffe) > z) col = o[0] & 0x7fff;
                 argb = s_lut[col];
             }
             const uint8_t *p = row + (size_t)sx * 4;
+            if (s_recolour) {
+                const unsigned c = (argb >> 19 & 31) | (argb >> 11 & 31) << 5 | (argb >> 3 & 31) << 10;
+                const uint32_t q = 0xff000000u | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+                if (!met[c]) met[c] = q;
+                if (met[c] != q) bad++;
+                continue;
+            }
             if (p[0] != (uint8_t)argb || p[1] != (uint8_t)(argb >> 8) || p[2] != (uint8_t)(argb >> 16)) {
                 if (!bad) { *fx = sx; *fy = sy; }
                 bad++;
             }
         }
     }
-    return bad;
+    /* (mixed colours can meet by chance: half water, half ground) */
+    return s_recolour && bad * 50 < 256 * NL ? 0 : bad;
 }
 
 static void Report(void)
@@ -1550,10 +1644,17 @@ static void Report(void)
     if (s_helper_ok > 0)
         fprintf(stderr, "[ff2_layers] helper thread: %llu fields adopted, %llu waited > 0.5 ms, longest wait %.3f ms\n",
                 s_waits, s_waited_late, 1000.0 * s_wait_max);
+    if (s_wide > 0) {
+        fprintf(stderr, "[ff2_layers] widescreen: %llu world map fields 342 wide, %llu other screens (black sides), %llu plain pictures with the "
+                        "last sides, %llu black, %llu pictures without layers; SIDES GONE %u times; parked ships added at the sides: %llu fields\n",
+                s_w_maps, s_w_narrow, s_w_held, s_w_black, s_w_bare, s_w_lost, s_w_ships);
+        fprintf(stderr, "[ff2_layers] camera jumps (plain picture while the soft camera trails): %u, largest %.1f px\n", s_cam_jumps, s_cam_jump_max);
+    }
     if (s_menu_fields) fprintf(stderr, "[ff2_layers] menus (mode 0) as layers: %llu fields, %llu with something moving, %llu box edges eased\n", s_menu_fields, s_menu_moving, s_box_steps);
     if (s_par_fields) fprintf(stderr, "[ff2_layers] parallax: BG2 tied to the camera at its own speed in %llu fields\n", s_par_fields);
     if (s_sub_lock_fields) fprintf(stderr, "[ff2_layers] see-through layer (mist) kept in step with the map: %llu fields\n", s_sub_lock_fields);
     if (s_quake_fields) fprintf(stderr, "[ff2_layers] calm shake: %llu battle fields with the background put back in place\n", s_quake_fields);
+    if (s_recoloured) fprintf(stderr, "[ff2_layers] damage floors / inverted colours shown in the map's own colours: %llu fields\n", s_recoloured);
     if (s_flashes) fprintf(stderr, "[ff2_layers] calm map flashes: %u flashes not shown\n", s_flashes);
     if (s_holds) fprintf(stderr, "[ff2_layers] calm battle start: %u times the map was held still instead of the zoom / mosaic\n", s_holds);
     fprintf(stderr, "[ff2_layers] refused:");
@@ -1801,21 +1902,112 @@ static void CalmQuake(const Ff2Field *f)
         if (!h || abs(h) > 8) continue;
         for (int bg = 0; bg < 2; bg++) {
             if (s_cur.rigid[bg] || (!bg && SmallH(HS(y, 0), 256) != h)) continue;
-            Texel *row = &s_bg[bg][y + MARGIN][MARGIN];
+            Texel *row = &s_bg[bg][y + MARGIN][XOFF];
             if (h > 0) { memmove(row + h, row, sizeof(Texel) * (size_t)(256 - h)); memset(row, 0, sizeof(Texel) * (size_t)h); }
             else { memmove(row, row - h, sizeof(Texel) * (size_t)(256 + h)); memset(row + 256 + h, 0, sizeof(Texel) * (size_t)-h); }
         }
     }
 }
 
+/* Row y of the wide backdrop and overlay. A map that fills the picture: nothing over it, except blank lines and an
+ * iris (stretched, so that it reaches both edges at the same moment); the columns the game hides at its own edges
+ * (EdgeOverlay) are ordinary map here. Else: black sides. */
+static void WideRow(const Ff2Field *f, int y, uint16_t back)
+{
+    Bank *B = s_build;
+    uint32_t *o = B->wover[y];
+    for (int k = 0; k < WIDE; k++) { B->wback[y][k][0] = back; B->wback[y][k][1] = 0; }
+    if (!s_wmap || (INIDISP(y) & 0x80)) {
+        for (int k = 0; k < WIDE; k++) o[k] = k < EXT || k >= EXT + 256 ? 0xff000000u : s_overlay[y][k - EXT];
+        return;
+    }
+    const int clip = (CGWSEL(y) & 0xc0) != 0;
+    for (int k = 0; k < WIDE; k++) {
+        const uint32_t c = clip ? s_overlay[y][k * 256 / WIDE] : 0;
+        o[k] = c == 0xff000000u ? c : 0;
+    }
+}
+
+/* Keep this field's sides (at the field's own position) for plain pictures that may follow. */
+static void KeepSides(const Ff2Field *f)
+{
+    for (int y = 0; y < NL; y++)
+        for (int k = 0; k < WIDE; k++) {
+            if (k == EXT + 1) k = EXT + 255;        /* the old picture is not needed, but for the two columns the game hides */
+            if (s_build->wover[y][k] >> 31) { s_side[y][k] = 0; continue; }
+            const uint16_t *t = s_bg[0][y + MARGIN][k + MARGIN];
+            unsigned col = (t[0] & 0x8000 ? t[0] : s_build->wback[y][k][0]) & 0x7fff, z = t[0] & 0x8000 ? t[1] : 0, rank = 4096;
+            for (int g = 0; g < s_ngrp; g++) {
+                if (s_grp_air[g]) continue;
+                const uint16_t *q = s_grp[g][y + MARGIN][k + MARGIN];
+                if (!(q[0] & 0x8000) || (q[1] & 0xfffu) >= rank) continue;
+                rank = q[1] & 0xfff;
+                if (((q[1] & 0xf000u) | 0xffeu) > z) col = q[0] & 0x7fff;
+            }
+            s_side[y][k] = (uint16_t)(col | 0x8000);
+        }
+    s_side_ok = 1;
+    s_side_frame = s_side_shown = f->frame;
+}
+
+/* Sides that vanish although the picture is not black = a flash at both edges: logged, must not happen. */
+static void SidesLost(const Ff2Field *f, const char *why)
+{
+    if (!s_side_ok || f->frame - s_side_shown > 3) return;
+    if (++s_w_lost > 60) return;
+    const int y = FirstVisible(f);
+    fprintf(stderr, "[ff2_layers] field %u: SIDES GONE (%s; mode %02x tm %02x mosaic %02x cgwsel %02x cgadsub %02x inidisp %02x zoom %d..%d kind %d)\n",
+            f->frame, why, BGMODE(y), TM(y), MOSAIC(y), CGWSEL(y), CGADSUB(y), INIDISP(y), M7(y, 0), M7(NL - 1, 0), s_world.kind);
+}
+
+/* A field shown as the plain picture (refused or WRONG): the picture itself in the middle; beside it the last sides if
+ * this still is the world map, else black. Returns 1 when sides were kept. */
+static int PlainWide(const Ff2Field *f, const char *why)
+{
+    int black = 1, map = 0;
+    for (int y = 0; y < NL; y++) if (!(INIDISP(y) & 0x80) && (INIDISP(y) & 15)) { black = 0; map |= (BGMODE(y) & 7) == 7; }
+    const int hold = s_side_ok && !black && map && f->frame - s_side_frame < 120;
+    if (black) { s_side_ok = 0; ++s_w_black; }
+    else if (hold) { ++s_w_held; s_side_shown = f->frame; }
+    else { SidesLost(f, why); s_side_ok = 0; }
+    for (int y = 0; y < NL; y++) {
+        uint32_t *o = s_build->wover[y];
+        const int dark = (INIDISP(y) & 0x80) != 0;
+        const unsigned l = INIDISP(y) & 15;
+        for (int k = 0; k < WIDE; k++) {
+            const unsigned c = k <= EXT || k >= EXT + 255 ? s_side[y][k] : 0;
+            o[k] = !hold || dark || !(c & 0x8000) ? 0xff000000u :
+                0xff000000u | (uint32_t)level(c & 31, l) << 16 | (uint32_t)level((c >> 5) & 31, l) << 8 | level((c >> 10) & 31, l);
+        }
+        if (dark) continue;
+        const uint8_t *p = f->pic + (size_t)y * f->pitch;
+        for (int x = 0; x < 256; x++, p += 4)
+            if (!hold || (x > 0 && x < 255)) o[EXT + x] = 0xff000000u | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+    }
+    return hold;
+}
+
+/* A field shown as the plain picture while the soft camera trails = the map jumps by the lag at once. Counted. */
+static void CameraJump(const Ff2Field *f, const char *why)
+{
+    if (!s_prev.ok || !s_cam_valid || s_steady <= 0) return;
+    const float lx = fabsf(s_cam_lag_cur[0]), ly = fabsf(s_cam_lag_cur[1]), m = lx > ly ? lx : ly;
+    if (m < 0.5f || !f->visible_lines) return;
+    if (m > s_cam_jump_max) s_cam_jump_max = m;
+    if (++s_cam_jumps <= 40)
+        fprintf(stderr, "[ff2_layers] field %u: CAMERA JUMP %.1f px (%s)\n", f->frame, m, why);
+}
+
+static const char *s_plain_why = "";
 static void BuildField(const Ff2Field *f)
 {
     s_valid = 0;
     s_cur.ok = 0;
     if (!s_on || !f || !f->pic) { s_prev.ok = 0; return; }
     ++s_fields;
+    if (s_wide < 0) s_wide = Ff2Screen_Wide();
     const int why = Refuse(f);
-    if (why >= 0) { ++s_refused[why]; s_prev.ok = 0; GlideLog(f->frame, kRefuse[why], 0); return; }
+    if (why >= 0) { ++s_refused[why]; s_plain_why = kRefuse[why]; CameraJump(f, s_plain_why); s_prev.ok = 0; GlideLog(f->frame, kRefuse[why], 0); return; }
     int bright = 15;
     s_any_blank = 0;
     for (int y = 0; y < NL; y++) {
@@ -1841,6 +2033,19 @@ static void BuildField(const Ff2Field *f)
     ++s_fieldno;
     s_bg_used = 0;
     s_air.on = 0;
+    s_wmap = 0;
+    if (s_wide > 0 && Mode7Field(f)) {
+        /* the world map; not the trip through space (one zoom other than 1:1 for all lines: a planet on black) */
+        int flat = 1, same = 1;
+        const int y0 = FirstVisible(f);
+        for (int y = y0; y < NL; y++) if (!(INIDISP(y) & 0x80)) { flat &= M7(y, 0) == 256; same &= M7(y, 0) == M7(y0, 0); }
+        /* (a picture that starts to zoom right after the wide map stays wide as long as the plane covers it) */
+        s_wmap = flat || !same || s_world.fx || (s_side_ok && M7(y0, 0) <= 766);
+    }
+    s_colx0 = s_wmap ? -XOFF : -MARGIN;
+    s_colx1 = s_wmap ? 256 + XOFF : 256 + MARGIN;
+    memcpy(s_oam, f->oam, sizeof s_oam);
+    memcpy(s_ohigh, f->high, sizeof s_ohigh);
     for (int bg = 0; bg < NBG; bg++) BuildBg(f, bg);   /* FF2: BG1 first - BG2's sub-screen bake reads it */
     for (int bg = 0; bg < NBG; bg++) {
         s_bg_dx[bg] = s_bg_dy[bg] = 0;
@@ -1885,10 +2090,13 @@ static void BuildField(const Ff2Field *f)
         fprintf(stderr, "[ff2_layers] sprites shown one field later, with the backgrounds they belong to: %s\n",
                 s_sdelay ? "ON (FF2_SPRITE_DELAY=1)" : "off (FF2_SPRITE_DELAY=1 = on, experiment)");
     }
+    AddShips(f);
     static Ff2Field s_saved;
     static int s_saved_ok;
     if (s_sdelay && s_saved_ok && s_prev.ok && s_saved.frame + 1 == f->frame) {
         BuildObj(f, 1);
+        memcpy(s_oam, s_saved.oam, sizeof s_oam);
+        memcpy(s_ohigh, s_saved.high, sizeof s_ohigh);
         GroupSprites(&s_saved);
         BuildObj(&s_saved, 2);
     } else {
@@ -1925,6 +2133,7 @@ static void BuildField(const Ff2Field *f)
         for (int x = 0; x < 256; x++) s_overlay[y][x] = v;
         if (!v && (CGWSEL(y) & 0xc0)) ClipOverlay(f, y);
         if (!v && (TMW(y) & TM(y) & 0x17)) EdgeOverlay(f, y);
+        if (s_wide > 0) WideRow(f, y, back);
     }
     ++s_built;
     const double t1 = Now();
@@ -1937,11 +2146,15 @@ static void BuildField(const Ff2Field *f)
         if (++s_wrong <= 20)
             fprintf(stderr, "[ff2_layers] field %u: self-check WRONG, %ld pixels (first at %d,%d) -> plain picture\n",
                     f->frame, bad, fx, fy);
+        s_plain_why = "self-check wrong";
+        CameraJump(f, s_plain_why);
         s_prev.ok = 0;
         GlideLog(f->frame, "WRONG", 1000.0 * (t2 - t0));
         return;
     }
     ++s_exact;
+    if (s_wmap) { ++s_w_maps; KeepSides(f); }
+    else if (s_wide > 0) { ++s_w_narrow; SidesLost(f, "a screen that is not wide yet"); s_side_ok = 0; }
     CalmQuake(f);
     GlideLog(f->frame, "ok", 1000.0 * (t2 - t0));
     ++s_version;
@@ -1969,6 +2182,7 @@ typedef struct {
     unsigned bg_used;
     int any_blank, cam_on, glide;
     int menu;                        /* a menu (mode 0): no still softening */
+    int wmap, plain, held;           /* widescreen: fills the wide picture / a plain picture / with the last sides */
     int bg_dx[NBG], bg_dy[NBG], bg_cam[NBG];
     int par;                         /* BG2 at par_k x the shown camera */
     float par_k[2], par_frac[2];
@@ -1988,10 +2202,22 @@ static const Ff2Field *s_job_field;
 static pthread_t s_helper;
 static sem_t s_sem_job, s_sem_done;
 
-static void Publish(int b)
+static void Publish(int b, const Ff2Field *f)
 {
     Pub *P = &s_pub[b];
     P->valid = s_valid;
+    P->plain = P->held = 0;
+    P->wmap = s_wmap;
+    if (!s_valid && s_wide > 0 && s_on && f && f->pic) {
+        P->held = PlainWide(f, s_plain_why);
+        P->valid = P->plain = 1;
+        P->bank = &s_bank[b];
+        P->version = ++s_version;
+        P->lut_version = s_bank[b].lut_version;
+        P->glide = P->cam_on = P->ngrp = P->par = P->menu = P->wmap = 0;
+        P->bg_used = 0; P->cam_speed = 0; P->air.on = 0;
+        return;
+    }
     if (!s_valid) return;
     P->bank = &s_bank[b];
     P->version = s_version;
@@ -2061,7 +2287,7 @@ static void BuildInto(int b, const Ff2Field *f)
     s_overlay = B->overlay; s_lut = B->lut;
     if (!B->lut_version) B->lut_bright = -1;
     BuildField(f);
-    Publish(b);
+    Publish(b, f);
 }
 
 static void *HelperMain(void *arg)
@@ -2128,7 +2354,7 @@ static int HoldField(const Ff2Field *f)
     }
     const int tm = f && f->visible_lines ? f->lines[NL / 2][56] : 0;
     const int effect = f && f->visible_lines && flag && (tm == 0x01 || tm == 0x03);
-    if (!effect || s_front < 0 || (!s_hold && (!rise || !s_calm_start)) || s_hold >= 90) {
+    if (!effect || s_front < 0 || (!s_hold && s_pub[s_front].plain) || (!s_hold && (!rise || !s_calm_start)) || s_hold >= 90) {
         if (s_hold) s_front = -1;               /* never show the bright map again for one picture */
         s_hold = 0;
         return 0;
@@ -2178,7 +2404,7 @@ static int FlashHold(const Ff2Field *f)
      * hardly changes): all the map's colours far from what they were (10 of 93 on average) is a flash too. */
     const int bright = fabs(luma - shown) >= 20.0 && (changed >= 32 || now != regs);
     const int colour = changed >= 64 && far >= 128 * 10;
-    if (shown >= 0 && s_front >= 0 && (bright || colour) && s_fhold < 6) {
+    if (shown >= 0 && s_front >= 0 && !s_pub[s_front].plain && (bright || colour) && s_fhold < 6) {
         if (!s_fhold) ++s_flashes;
         ++s_fhold;
         s_prev.ok = 0;
@@ -2187,6 +2413,29 @@ static int FlashHold(const Ff2Field *f)
     shown = luma; s_fhold = 0;
     memcpy(cg, f->cgram, sizeof cg); regs = now;
     return 0;
+}
+/* A map field in the inverted colours of $0BDB (see s_recolour): a copy with the normal ones of $0CDB. */
+static Ff2Field s_calm_field;
+static int Recolour(const Ff2Field *f)
+{
+    if (s_calm_flash < 0) {
+        const char *e = getenv("FF2_CALM_FLASH");
+        s_calm_flash = !(e && e[0] == '0');
+    }
+    if (!s_calm_flash || !f || !f->pic || !f->visible_lines || g_ram[0x1700] != 3 || g_ram[0x0685]) return 0;
+    int same = 0, differ = 0;
+    uint16_t normal[128];
+    for (int i = 0; i < 128; i++) {
+        s_inv[i] = g16(&g_ram[0x0bdb + 2 * i]) & 0x7fff; normal[i] = g16(&g_ram[0x0cdb + 2 * i]) & 0x7fff;
+        same += (f->cgram[i] & 0x7fff) == s_inv[i];
+        differ += s_inv[i] != normal[i];
+    }
+    if (same < 126 || differ < 32) return 0;
+    memcpy(&s_calm_field, f, sizeof s_calm_field);
+    memcpy(s_calm_field.cgram, normal, sizeof normal);
+    s_recolour = 1;
+    ++s_recoloured;
+    return 1;
 }
 static double HoldLight(void) { return s_hold <= 16 ? 1.0 : s_hold >= 40 ? 0.0 : (40 - s_hold) / 24.0; }
 
@@ -2199,10 +2448,14 @@ void Ff2Layers_AfterField(const Ff2Field *f)
         s_par_on = g_ram[0x1700] == 3 && !g_ram[0x06c9] && sp && (m & 6);
         const float k = sp == 1 ? 0.5f : sp == 2 ? 1.0f : 2.0f;
         s_par[0] = (m & 4) ? k : 0; s_par[1] = (m & 2) ? k : 0;
+        s_world.kind = g_ram[0x1700]; s_world.ride = g_ram[0x1704]; s_world.px = g_ram[0x1706]; s_world.py = g_ram[0x1707];
+        memcpy(s_world.ship, g_ram + 0x1718, sizeof s_world.ship); s_world.fx = g_ram[0x0685] != 0;
         s_whale = g_ram[0x1704] == 6;
         if (g_ram[0x1700] != 3) memcpy(s_full_raw, g_ram + 0x10000 + (s_whale ? 0x4200 : 0x2000), sizeof s_full_raw);
     }
-    if (FlashHold(f)) return;
+    s_recolour = 0;
+    if (Recolour(f)) { s_fhold = 0; f = &s_calm_field; }
+    else if (FlashHold(f)) return;
     if (HoldField(f)) return;                   /* keep showing the last map picture */
     if (HelperStart()) {
         Adopt(0);                                    /* never two jobs at once */
@@ -2227,16 +2480,19 @@ static void Submit(const Pub *P, double t)
     static SnesGpuLayerFrame frame;
     Bank *B = P->bank;
     unsigned n = 0;
-    const int m = -MARGIN * s_scale;
+    const int wide = s_wide > 0, ext = wide ? EXT : 0;
+    const int m = -MARGIN * s_scale, mx = (ext - MARGIN) * s_scale;      /* origin of rows / of screen x = -MARGIN */
     const double u = 1.0 - t;
     const double cx = P->cam_on ? P->lag_prev[0] * u + P->lag_cur[0] * t : 0;
     const double cy = P->cam_on ? P->lag_prev[1] * u + P->lag_cur[1] * t : 0;
     SnesGpuLayer bd = {B->backdrop, 256, NL, 256, 0, P->version, kSnesGpuLayerScene, 0, 0, 0, 0, 0, 0};
-    layers[n++] = bd;
+    if (wide) { bd.texels = B->wback; bd.width = bd.stride = WIDE; }
+    if (!P->plain) layers[n++] = bd;
     int moved = 0;
     if (P->air.on) {
         /* FF2 airship: draw this picture's view at the in-between scroll / zoom */
-        static Texel pic[NL][256];
+        static Texel pic[NL][WIDE];
+        const int aw = P->wmap ? WIDE : 256, ax = P->wmap ? -EXT : 0;
         static unsigned long long ver;
         const AirParams *A = &P->air;
         double sx = A->lag[0], sy = A->lag[1];       /* view shift in map px vs the field */
@@ -2254,11 +2510,11 @@ static void Submit(const Pub *P, double t)
         s_air_hd = s_air_gpu; s_air_t = t;
         if (s_air_hd) {
             static SnesGpuMode7View view;
-            view.center_x = AirClip(A->h - A->x0); view.center_y = AirClip(A->v - A->y0);
+            view.center_x = AirClip(A->h - A->x0) - ext; view.center_y = AirClip(A->v - A->y0);
             view.org_x = (float)((A->x0 & 1023) + sx); view.org_y = (float)((A->y0 & 1023) + sy);
             view.t = (float)t; view.lines = NL; view.depth = 3 << 12 | 0xfff;
             SnesGpuLayer L = {B->m7, 128, 131, 128, 6u, P->version, kSnesGpuLayerMode7, 0, 0, 0, 0, 0, 0, &view};
-            layers[n++] = L;
+            layers[n++] = L;        /* (not the whole picture: the overlay's black sides cover the rest) */
             ++s_air_gpu_pictures;
         } else {
         const int sxq = (int)floor(sx * 256.0 + 0.5), syq = (int)floor(sy * 256.0 + 0.5);
@@ -2266,9 +2522,9 @@ static void Submit(const Pub *P, double t)
             int a = A->a[y];
             if (!a) { memset(pic[y], 0, sizeof pic[y]); continue; }
             if (A->prev_ok && A->pa[y] > 0 && t < 1.0) a = (int)floor(A->pa[y] * u + a * t + 0.5);
-            AirRow(B->m7, B->m7 + 0x8000, y + 1, a, A->h, A->v, A->x0, A->y0, sxq, syq, pic[y]);
+            AirRow(B->m7, B->m7 + 0x8000, y + 1, a, A->h, A->v, A->x0, A->y0, sxq, syq, ax, aw, pic[y]);
         }
-        SnesGpuLayer L = {pic, 256, NL, 256, 1u, ++ver + (1ull << 62), kSnesGpuLayerScene, 0, 0, 0, 0, 0, 0};
+        SnesGpuLayer L = {pic, aw, NL, WIDE, 1u, ++ver + (1ull << 62), kSnesGpuLayerScene, (ext + ax) * s_scale, 0, 0, 0, 0, 0};
         layers[n++] = L;
         }
         if (t < 1.0 && A->prev_ok) moved = 1;
@@ -2292,13 +2548,14 @@ static void Submit(const Pub *P, double t)
         }
         const int ox = OffF(vx), oy = OffF(vy);
         moved |= ox || oy;
-        SnesGpuLayer L = {B->bg[bg], LW, LH, LW, 1u + (unsigned)bg, P->version, kSnesGpuLayerScene,
-                          m + ox, m + oy, 0, 0, 0, 0};
+        SnesGpuLayer L = {&B->bg[bg][0][EXT], 256 + 2 * MARGIN, LH, LW, 1u + (unsigned)bg, P->version, kSnesGpuLayerScene,
+                          mx + ox, m + oy, 0, 0, 0, 0};
+        if (P->wmap) { L.texels = B->bg[bg]; L.width = LW; L.x = m + ox; }
         if (P->box[bg].on && u > 0) {                /* a menu box changing its size on the way */
             static Texel pic[NBG][LH][LW];
             static unsigned long long ver;
             BoxPicture(&P->box[bg], B->bg[bg], u, pic[bg]);
-            L.texels = pic[bg]; L.version = ++ver + (1ull << 60);
+            L.texels = &pic[bg][0][EXT]; L.version = ++ver + (1ull << 60);
             moved = 1;
         }
         layers[n++] = L;
@@ -2337,22 +2594,26 @@ static void Submit(const Pub *P, double t)
             const double z = s_air_hd && alone ? 512.0 / AirZoom(A, py, 0) : 1.0;
             const double half = P->grp_size[g] * z / 2.0;
             SnesGpuLayer o = {B->grp[g], P->grp_size[g], P->grp_size[g], LW, 8u + (unsigned)g, P->version,
-                              kSnesGpuLayerSprite, OffF(px - half), OffF(py - half), 0, 0, 0, 0, NULL, (float)z};
+                              kSnesGpuLayerSprite, OffF(px - half + ext), OffF(py - half), 0, 0, 0, 0, NULL, (float)z};
             layers[n++] = o;
             moved = 1;
             continue;
         }
         const int ox = OffF(vx), oy = OffF(vy);
         moved |= ox || oy;
-        SnesGpuLayer o = {B->grp[g], LW, LH, LW, 8u + (unsigned)g, P->version, kSnesGpuLayerSprite,
-                          m + ox, m + oy, 0, 0, 0, 0};
+        SnesGpuLayer o = {&B->grp[g][0][EXT], 256 + 2 * MARGIN, LH, LW, 8u + (unsigned)g, P->version, kSnesGpuLayerSprite,
+                          mx + ox, m + oy, 0, 0, 0, 0};
+        if (P->wmap) { o.texels = B->grp[g]; o.width = LW; o.x = m + ox; }
         layers[n++] = o;
     }
-    if (P->any_blank) {
+    if (wide) {
+        SnesGpuLayer ov = {B->wover, WIDE, NL, WIDE, 5, P->version, kSnesGpuLayerOverlay, 0, 0, 0, 0, 0, 0};
+        layers[n++] = ov;
+    } else if (P->any_blank) {
         SnesGpuLayer ov = {B->overlay, 256, NL, 256, 5, P->version, kSnesGpuLayerOverlay, 0, 0, 0, 0, 0, 0};
         layers[n++] = ov;
     }
-    frame.native_w = 256; frame.native_h = NL; frame.scale = s_scale;
+    frame.native_w = 256 + 2 * ext; frame.native_h = NL; frame.scale = s_scale;
     frame.lut = B->lut; frame.lut_version = P->lut_version;
     if (s_hold && HoldLight() < 1.0) {           /* calm battle start: the held picture fades out */
         static uint32_t dim[32768];
@@ -2396,11 +2657,35 @@ static void Submit(const Pub *P, double t)
         if (sp > 1) sp = 1;
         if (s_hold) sp *= s_hold < 8 ? 1.0f - (float)s_hold / 8.0f : 0.0f;   /* held: coming to rest */
         frame.soften = Ff2Screen_TvMode() || P->menu ? 0.0f : s_still * (1.0f - sp);   /* LED only */
+        if (P->plain && !P->held) frame.soften = 0.0f;                        /* the title, fades: as before */
         frame.soften_radius = s_still_r;
     }
     snesrecomp_gpu_layers_submit(&frame);
     ++s_pictures;
     if (moved) ++s_glide_pictures;
+}
+
+/* No layers for this picture (the very first ones; one picture after the calm battle start): the game's own picture,
+ * but in the same wide frame, so that its place and size never change. */
+static void SubmitBare(const uint8_t *field)
+{
+    static uint32_t pic[NL][WIDE], lut[32768];
+    static unsigned long long ver;
+    static SnesGpuLayer ov;
+    static SnesGpuLayerFrame frame;
+    for (int y = 0; y < NL; y++)
+        for (int k = 0; k < WIDE; k++) {
+            const uint8_t *p = field && k >= EXT && k < EXT + 256 ? field + ((size_t)y * 256 + (size_t)(k - EXT)) * 4 : NULL;
+            pic[y][k] = 0xff000000u | (p ? (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0] : 0u);
+        }
+    SnesGpuLayer o = {pic, WIDE, NL, WIDE, 5, ++ver + (1ull << 59), kSnesGpuLayerOverlay, 0, 0, 0, 0, 0, 0};
+    ov = o;
+    memset(&frame, 0, sizeof frame);
+    frame.native_w = WIDE; frame.native_h = NL; frame.scale = s_scale;
+    frame.lut = lut; frame.lut_version = 1ull << 60;
+    frame.count = 1; frame.layers = &ov;
+    snesrecomp_gpu_layers_submit(&frame);
+    ++s_w_bare;
 }
 
 /* Which bank and t for a picture at alpha (0 = the field's deadline). With the helper, t runs
@@ -2446,7 +2731,8 @@ static const Pub *Pick(double alpha, double *t)
 static int Ready(int width, int height)
 {
     if (!s_on || s_mode_nosubmit || width != 256 || height != NL) return 0;
-    s_scale = snesrecomp_gpu_layers_scale(256, NL);
+    if (s_wide < 0) s_wide = Ff2Screen_Wide();
+    s_scale = snesrecomp_gpu_layers_scale(s_wide > 0 ? WIDE : 256, NL);
     return s_scale >= 2;
 }
 
@@ -2460,6 +2746,7 @@ int Ff2Layers_DrawFrame(uint8_t *dst, size_t pitch, const uint8_t *field, int wi
         double t;
         const Pub *P = Pick(alpha, &t);
         if (P) Submit(P, t);
+        else if (s_wide > 0) SubmitBare(field);
     }
     return 0;    /* the host copies the field's pixels as usual (and keeps them as the frozen frame) */
 }
@@ -2471,9 +2758,10 @@ int Ff2Layers_DrawInbetween(uint8_t *dst, size_t pitch, const uint8_t *field, in
     if (!Ready(width, height)) return 0;
     double t;
     const Pub *P = Pick(alpha, &t);
-    if (!P) return 0;
+    if (!P && s_wide <= 0) return 0;
     for (int y = 0; y < height; y++)       /* the pixels under the layers: the field itself */
         memcpy(dst + (size_t)y * pitch, field + (size_t)y * (size_t)width * 4, (size_t)width * 4);
-    Submit(P, t);
+    if (P) Submit(P, t);
+    else SubmitBare(field);
     return 1;
 }

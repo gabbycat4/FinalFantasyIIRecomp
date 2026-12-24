@@ -35,3 +35,26 @@ cd ~/Projects/FinalFantasyIISNESRecomp
 git --no-optional-locks add CMakeLists.txt src/ff2_wide.c src/ff2_wide.h src/ff2_ppudump.c src/ff2_ppudump.h src/game_rtl.c notes.txt STEPS.txt
 git --no-optional-locks commit -m "Widescreen step 2: the town map in memory is recorded and proven (nothing changes on the screen)"
 git --no-optional-locks push
+
+# WIDE STEP 3 (Dec 24): the wide frame; world map and airship fill the screen. Build:
+cd ~/Projects/FinalFantasyIISNESRecomp
+cmake --build build-port > build-port/build.log 2>&1; grep -n "FAILED\|error" build-port/build.log | head; ls -la build-port/FinalFantasyIISNESRecomp
+# play: world map (walk, dash), take off, fly, land, a town, a battle, the menu, the Comfort menu
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide2.log 2>&1
+# the same with widescreen off (as before)
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+env FF2_WIDE=0 ./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide2off.log 2>&1
+# COMMIT for step 3, when run-wide2 is good
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks add CMakeLists.txt src/ff2_layers.c src/ff2_screen.c src/ff2_screen.h notes.txt STEPS.txt
+git --no-optional-locks commit -m "Widescreen step 3: 342 x 224 frame, world map and airship fill the screen"
+git --no-optional-locks push
+
+# WIDE STEP 3b (Dec 24): damage floors without the red flash. Build:
+cd ~/Projects/FinalFantasyIISNESRecomp
+cmake --build build-port > build-port/build.log 2>&1; grep -n "FAILED\|error" build-port/build.log | head; ls -la build-port/FinalFantasyIISNESRecomp
+# play: the cave in the west of the underground (net floor), then anything else
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide3.log 2>&1
+# COMMIT for steps 3 + 3b, when run-wide3 is good: the commands under step 3.
