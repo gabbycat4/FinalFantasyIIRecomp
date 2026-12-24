@@ -216,6 +216,12 @@ static int s_side_ok, s_side_kind;                        /* kind: 1 world map, 
  * MENUS (mode 0: menu, shops, save / load, names): stretched over the full width, letters 1.24 x wider as in Mystic Quest.
  *   A menu is only entered out of black, so nothing on the screen ever jumps into the stretch. FF2_WIDE_MENU=0 = in the middle. */
 static int s_wbat, s_bat_on = -1, s_stretch_on, s_stretch, s_was_black = 1;
+/* Step 4b (user, Dec 24: "should both of those be spread left and right?"; her choice A): the boxes below the scenery are
+ * stretched like the menus. The picture is divided at line 140, which is black in every recorded battle. Always, for the
+ * whole battle, so that the boxes never change their width (see Boxes). FF2_WIDE_BOXES=0 = as in step 4. */
+#define BOXES_Y 140
+static int s_boxes_on, s_boxes;
+static unsigned long long s_w_boxes, s_w_boxes_not;
 static unsigned long long s_w_battles, s_w_menus, s_w_bat_held, s_w_bat_lines, s_w_bat_mosaic;
 static unsigned s_side_frame, s_side_shown;               /* built / last shown (held) at */
 static unsigned long long s_w_maps, s_w_narrow, s_w_held, s_w_black, s_w_ships, s_w_bare;
@@ -1659,6 +1665,7 @@ static void Report(void)
                 s_w_maps, s_w_battles, s_w_menus, s_w_narrow, s_w_held, s_w_black, s_w_bare, s_w_lost, s_w_ships);
         fprintf(stderr, "[ff2_layers] battle fades (blocks) drawn wide: %llu; battle pictures not built for another reason: %llu; background lines without sides: %llu\n",
                 s_w_bat_mosaic, s_w_bat_held, s_w_bat_lines);
+        fprintf(stderr, "[ff2_layers] battle boxes stretched: %llu fields; a window over the line: %llu\n", s_w_boxes, s_w_boxes_not);
         fprintf(stderr, "[ff2_layers] camera jumps (plain picture while the soft camera trails): %u, largest %.1f px\n", s_cam_jumps, s_cam_jump_max);
     }
     if (s_menu_fields) fprintf(stderr, "[ff2_layers] menus (mode 0) as layers: %llu fields, %llu with something moving, %llu box edges eased\n", s_menu_fields, s_menu_moving, s_box_steps);
@@ -2115,16 +2122,35 @@ static void CameraJump(const Ff2Field *f, const char *why)
 }
 
 static const char *s_plain_why = "";
+/* A battle picture is divided above the boxes, always (run-wide5: "something crosses the line = not stretched" fired on 8 single
+ * fields in 25 battles, an effect flying past: the boxes jumped to their old width for 1/60 s, and the user saw it).
+ * A window of the text layer over that line would be torn apart: counted and logged, none seen so far. */
+static void Boxes(const Ff2Field *f)
+{
+    s_boxes = s_boxes_on;
+    if (!s_boxes) return;
+    ++s_w_boxes;
+    if (!s_wbat) return;
+    int n = 0;
+    for (int x = 8; x < 248; x++) {
+        const uint16_t *t = s_bg[2][BOXES_Y + MARGIN][x + XOFF];
+        n += (t[0] & 0x8000) && (t[0] & 0x7fff);
+    }
+    if (n >= 16 && s_w_boxes_not++ < 10)
+        fprintf(stderr, "[ff2_layers] field %u: a window crosses the line above the battle boxes (%d px)\n", f->frame, n);
+}
 static void BuildField(const Ff2Field *f)
 {
     s_valid = 0;
     s_cur.ok = 0;
     if (!s_on || !f || !f->pic) { s_prev.ok = 0; return; }
     ++s_fields;
+    s_boxes = 0;
     if (s_wide < 0) s_wide = Ff2Screen_Wide();
     if (s_bat_on < 0) {
         const char *b = getenv("FF2_WIDE_BATTLE"), *mn = getenv("FF2_WIDE_MENU");
-        s_bat_on = !(b && b[0] == '0'); s_stretch_on = !(mn && mn[0] == '0');
+        const char *bx = getenv("FF2_WIDE_BOXES");
+        s_bat_on = !(b && b[0] == '0'); s_stretch_on = !(mn && mn[0] == '0'); s_boxes_on = !(bx && bx[0] == '0');
     }
     const int why = Refuse(f);
     if (why >= 0) { ++s_refused[why]; s_plain_why = kRefuse[why]; CameraJump(f, s_plain_why); s_prev.ok = 0; GlideLog(f->frame, kRefuse[why], 0); return; }
@@ -2282,7 +2308,7 @@ static void BuildField(const Ff2Field *f)
     if (s_wbat) BatFill(f);
     CalmQuake(f);
     if (s_wmap) { ++s_w_maps; KeepSides(f, 1); }
-    else if (s_wbat) { ++s_w_battles; KeepSides(f, 2); }
+    else if (s_wbat) { ++s_w_battles; KeepSides(f, 2); Boxes(f); }
     else if (s_wide > 0) { SidesLost(f, "a screen that is not wide yet"); s_side_ok = 0; }
     if (s_wide > 0) {
         s_stretch = s_menu && s_stretch_on && (s_stretch || s_was_black);
@@ -2315,6 +2341,7 @@ typedef struct {
     unsigned bg_used;
     int any_blank, cam_on, glide;
     int menu;                        /* a menu (mode 0): no still softening */
+    int boxes;                       /* widescreen: a battle whose boxes are stretched */
     int wbat, stretch;               /* widescreen: a battle (BG2 fills the picture) / a menu, stretched */
     int wmap, plain, held;           /* widescreen: fills the wide picture / a plain picture / with the last sides */
     int bg_dx[NBG], bg_dy[NBG], bg_cam[NBG];
@@ -2344,6 +2371,8 @@ static void Publish(int b, const Ff2Field *f)
     P->wmap = s_wmap; P->wbat = s_wbat;
     if (!s_valid && s_wide > 0 && s_on && f && f->pic) {
         P->held = PlainWide(f, s_plain_why);
+        if (P->held && s_side_kind == 2) Boxes(f);
+        P->boxes = s_boxes;
         P->stretch = s_stretch; P->wbat = 0;
         P->valid = P->plain = 1;
         P->bank = &s_bank[b];
@@ -2363,6 +2392,7 @@ static void Publish(int b, const Ff2Field *f)
     for (int a = 0; a < 2; a++) { P->par_k[a] = s_par[a]; P->par_frac[a] = s_par_frac[a]; }
     P->menu = s_menu;
     P->stretch = s_wide > 0 && s_stretch;
+    P->boxes = s_boxes;
     for (int k = 0; k < NBG; k++) if (s_box[k].on) P->box[k] = s_box[k]; else P->box[k].on = 0;
     for (int k = 0; k < NBG; k++) {
         P->bg_dx[k] = s_bg_dx[k]; P->bg_dy[k] = s_bg_dy[k]; P->bg_cam[k] = s_bg_cam[k];
@@ -2796,7 +2826,8 @@ static void Submit(const Pub *P, double t)
         if (P->plain && !P->held) frame.soften = 0.0f;                        /* the title, fades: as before */
         frame.soften_radius = s_still_r;
     }
-    frame.view_x = EXT; frame.view_y = 0; frame.view_w = P->stretch ? 256 : 0; frame.view_h = NL;
+    frame.view_x = EXT; frame.view_y = 0; frame.view_w = P->stretch || P->boxes ? 256 : 0; frame.view_h = NL;
+    frame.split_y = P->boxes ? BOXES_Y : 0;
     snesrecomp_gpu_layers_submit(&frame);
     ++s_pictures;
     if (moved) ++s_glide_pictures;

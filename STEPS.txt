@@ -70,3 +70,24 @@ cd ~/Projects/FinalFantasyIISNESRecomp
 git --no-optional-locks add src/ff2_layers.c notes.txt STEPS.txt
 git --no-optional-locks commit -m "Widescreen step 4: battles full width, menus fill the screen"
 git --no-optional-locks push
+
+# WIDE STEP 4b (Dec 24): battle boxes over the full width (engine: split_y). Build:
+cd ~/Projects/FinalFantasyIISNESRecomp
+cmake --build build-port > build-port/build.log 2>&1; grep -n "FAILED\|error" build-port/build.log | head; ls -la build-port/FinalFantasyIISNESRecomp
+# play: battles with Magic and Item windows, spells, start and end
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide5.log 2>&1
+# COMMIT for step 4b, when run-wide5 is good: engine first, then the game
+cd ~/Projects/FinalFantasyIISNESRecomp/snesrecomp
+git --no-optional-locks add runner/src/desktop/opengl.c runner/src/desktop/opengl.h
+git --no-optional-locks commit -m "GPU layers: stretch only the part of the picture below a line (split_y)"
+git --no-optional-locks push
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks add snesrecomp src/ff2_layers.c notes.txt STEPS.txt
+git --no-optional-locks commit -m "Widescreen step 4b: battle boxes over the full width"
+git --no-optional-locks push
+
+# WIDE STEP 4c (Dec 24): no flicker of the battle boxes. Build as in step 4b, then:
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide6.log 2>&1
+# COMMIT for 4b + 4c together: the commands under step 4b.

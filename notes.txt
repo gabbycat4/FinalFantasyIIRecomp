@@ -675,3 +675,13 @@ WIDE STEP 4 BATTLES AND MENUS (Dec 24; written, not built / played yet). Backup 
 WIDE STEP 4 RESULT (run-wide4.log, 23637 fields = 6.7 min): user "My mind is blown ... I'm blown away by how good everything looks". WRONG 0 of 20565, SIDES GONE 0; 6387 battle fields wide, 262 fade fields, 2206 menu fields stretched, Titan's
        shake calmed (18 fields); build 2.022 + check 0.634 ms (max 7.343); battles 26 late of 31572 pictures, 5 audio gaps; one battle field refused (VRAM changes). READY TO COMMIT.
        WISH (user): the boxes at the bottom of the battle should be spread to the left and right as well -> step 4b. Boxes = lines 141-223, line 140 is black in every recorded battle = a clean place to divide the picture.
+       Step 4 committed and pushed (130e5b0).
+WIDE STEP 4b THE BATTLE BOXES (Dec 24; written, not built / played yet; user chose A = stretched like the menus). Backup FF2_widescreen/before-step4b/ (with the engine's opengl.c/.h). FF2_WIDE_BOXES=0 = as in step 4.
+       ENGINE (fork, opengl.c/.h): SnesGpuLayerFrame.split_y: with a view rectangle, only the lines from split_y on are stretched, the lines above are shown as they are (0 = as before; Mystic Quest does not use it).
+       ff2_layers.c Boxes(): battles are divided at line 140 (black in every recorded battle; in a fade the blocks reach over it, that is fine). A window that crosses the line would be torn: then no stretch, logged "crosses the line".
+       Offline: 205 of 205 recorded battle fields divided, WRONG 0, widescreen off identical; real opengl.c: scenery with and without the stretch 0 values different, boxes 0 of 236220 px out of place.
+       NOT RECORDED YET: the magic and item windows inside a battle; spell effects that reach below line 140 would be shifted there.
+WIDE STEP 4b RESULT (run-wide5.log, 31128 fields = 8.7 min, 25 battles): user "It looked great, I thought I saw a bit of flicker but I could never duplicate it". WRONG 0 of 25974, SIDES GONE 0, 38 late of 124060 pictures, longest gap
+       10.6 ms, 9 audio gaps. THE FLICKER = "something crosses the line above the battle boxes: not stretched", 8 single fields: the boxes had their old width for 1/60 s each time an effect touched line 140.
+WIDE STEP 4c (Dec 24; written, not built / played yet). Backup FF2_widescreen/before-step4c/. Boxes(): stretched on every battle picture, no exception; a window of BG3 over the line is only counted ("a window over the line", none in the
+       recordings). Offline: 100 % of the recorded battle pictures stretched, also with an effect painted over line 140; WRONG 0; widescreen off identical. LESSON: a layout must never depend on one field's contents.
