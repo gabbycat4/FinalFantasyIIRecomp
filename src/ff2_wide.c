@@ -88,6 +88,35 @@ static Result Compare(const Ff2Field *f, const Ff2Map *m, unsigned sc, int hs, i
 
 static int Near(int d, int mod) { d &= mod - 1; return d >= mod / 2 ? d - mod : d; }
 
+int Ff2Wide_Locate(const Ff2Field *f, const Ff2Map *now, int hs, int vs, Ff2View *v)
+{
+    static Ff2Map good;
+    static int ok, ghs, gvs;
+    int ya = -1, yb = -1;
+    for (int y = 0; y < FF2_FIELD_LINES; y++)
+        if (!(f->lines[y][0] & 0x80)) { if (ya < 0) ya = y; yb = y; }
+    if (ya < 0 || (now->kind != 3 && !ok)) return 0;       /* (leaving a town: the game already says "world map" behind the curtain) */
+    const unsigned sc = f->lines[ya][4];
+    hs &= 0x3ff; vs &= 0x3ff;
+    v->map = now;
+    v->x = now->x + Near(hs - now->x, 512);
+    v->y = now->y + Near(vs - now->y, 256);
+    Result r = {1, 1 << 20, 0, 0, 0, 0, 0, 0};
+    if (now->kind == 3) r = Compare(f, now, sc, hs, vs, v->x, v->y, ya, yb);
+    v->bad = r.bad;
+    int n = r.n;
+    if (!r.bad) { good = *now; good.x = v->x; good.y = v->y; ghs = hs; gvs = vs; ok = 1; return 1; }
+    if (ok) {
+        const int gx = good.x + Near(hs - ghs, 512), gy = good.y + Near(vs - gvs, 256);
+        const Result g = Compare(f, &good, sc, hs, vs, gx, gy, ya, yb);
+        if (g.n > 1 && g.bad < r.bad) {
+            good.x = gx; good.y = gy; ghs = hs; gvs = vs;
+            v->map = &good; v->x = gx; v->y = gy; v->bad = g.bad; n = g.n;
+        }
+    }
+    return v->bad * 8 < n;
+}
+
 static void EndClass(unsigned frame)
 {
     if (s_class == kProven && frame - s_from > s_longest_proven) s_longest_proven = frame - s_from;

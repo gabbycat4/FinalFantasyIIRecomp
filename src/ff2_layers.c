@@ -40,6 +40,8 @@
 
 #include "opengl.h"          /* engine fork: SnesGpuLayer, snesrecomp_gpu_layers_* */
 #include "ff2_screen.h"
+#include "ff2_wide.h"
+#include "common_rtl.h"
 
 #define NL FF2_FIELD_LINES
 #define MARGIN 16
@@ -207,7 +209,7 @@ static unsigned long long s_quake_fields;
 static int s_wide = -1, s_wmap;
 static int s_colx0 = -MARGIN, s_colx1 = 256 + MARGIN;     /* screen columns built for the BGs */
 static uint16_t s_side[NL][WIDE];                         /* the last wide picture's sides: SNES colour | 0x8000, 0 = black */
-static int s_side_ok, s_side_kind;                        /* kind: 1 world map, 2 battle */
+static int s_side_ok, s_side_kind;                        /* kind: 1 world map, 2 battle, 3 town */
 /* Step 4 (user, Dec 24).
  * BATTLES: the background is BG2, 32 x 18 tiles, no more scenery stored beside it. All 16 were read from the ROM (harness/bgs.py):
  *   most tile rows repeat (every 1, 2, 6 or 7 tiles) and simply go on; the others (trees, columns, rocks) start again after
@@ -215,6 +217,16 @@ static int s_side_ok, s_side_kind;                        /* kind: 1 world map, 
  *   choice). Enemies, party and boxes stay where they are. FF2_WIDE_BATTLE=0 = black sides.
  * MENUS (mode 0: menu, shops, save / load, names): stretched over the full width, letters 1.24 x wider as in Mystic Quest.
  *   A menu is only entered out of black, so nothing on the screen ever jumps into the stretch. FF2_WIDE_MENU=0 = in the middle. */
+/* Step 5: TOWNS, CASTLES, CAVES. BG1's sides (and the 16 px above and below that the soft camera needs) come from the game's map in
+ * WRAM, everything on the old screen from video memory as before; BG2 holds its whole 512 x 512 picture in video memory, so it
+ * is read further; BG3 (text) stays in the middle. Doors: the game closes a curtain (blank lines) over a picture that
+ * falls into blocks (MOSAIC); such fields are built as layers now, blocks included. FF2_WIDE_TOWN=0 = black sides. */
+static int s_town, s_town_on;
+static Ff2Map s_map_now;                                  /* main thread, guest idle */
+static Ff2View s_tview;
+static int s_trow, s_trow_x, s_trow_y;                    /* BgRow: 0 video memory, 1 the sides / 2 the whole row from the map; screen x of the
+                                                           * row's first px; the row's map px */
+static unsigned long long s_w_towns, s_w_town_old, s_w_town_door, s_w_town_mosaic, s_w_town_lost, s_w_map_mosaic;
 static int s_wbat, s_bat_on = -1, s_stretch_on, s_stretch, s_was_black = 1;
 /* Step 4b (user, Dec 24: "should both of those be spread left and right?"; her choice A): the boxes below the scenery are
  * stretched like the menus. The picture is divided at line 140, which is black in every recorded battle. Always, for the
@@ -414,7 +426,14 @@ static int BgRow(const Ff2Field *f, int y, int bg, unsigned my, unsigned mx, int
     int i = 0, any = 0;
     while (i < n) {
         const unsigned mxx = mx & W, tx = mxx / ts, pxin = mxx % ts;
-        const unsigned e = f->vram[(rowbase + ((tx & 32) ? 0x400 : 0) + (tx & 31)) & 0x7fff];
+        unsigned e = f->vram[(rowbase + ((tx & 32) ? 0x400 : 0) + (tx & 31)) & 0x7fff];
+        if (s_trow) {
+            const int left = s_trow_x + i - (int)(pxin & 7);             /* where this 8 px unit starts on the screen */
+            if (s_trow == 2 || left <= -8 || left >= 256) {
+                const int px = s_tview.x + s_trow_x + i;
+                e = Ff2Wide_TileWord(s_tview.map, px >> 4, s_trow_y >> 4, ((s_trow_y >> 3) & 1) * 2 + ((px >> 3) & 1));
+            }
+        }
         const unsigned hflip = e & 0x4000;
         const unsigned py = (e & 0x8000) ? ts - 1 - pyin : pyin;
         const unsigned unit = pxin & ~7u;
@@ -905,22 +924,68 @@ static void BuildBg(const Ff2Field *f, int bg)
         if (s_menu) s_cur.key[bg] |= 1u << 28;
         if (m7) { s_cur.key[bg] = 1u << 30; s_cur.ww[bg] = s_cur.wh[bg] = 1024; }
     }
+    const int cx0 = s_town && bg == 2 ? -MARGIN : s_colx0, cx1 = s_town && bg == 2 ? 256 + MARGIN : s_colx1;
+    const int tmap = s_town && bg == 0;
+    const int y00 = FirstVisible(f);
+    const int blocks = !s_menu && (MOSAIC(y00) & (1 << bg)) ? (MOSAIC(y00) >> 4) + 1 : 1;
+    s_trow_x = cx0;
+    if (blocks > 1) {
+        /* MOSAIC (only towns and the world map get here, see Refuse): each block shows its top left pixel; columns count from the old
+         * left edge, lines from 1 (the PPU). The layer still follows the soft camera, which may be up to 12 px behind when the
+         * curtain starts: so it is built beyond the screen too, and the blocks glide the last bit instead of jumping. */
+        static Texel row[LW];
+        int have = -10000;
+        for (int sy = rigid ? -MARGIN : 0; sy < (rigid ? NL + MARGIN : NL); sy++) {
+            int y = sy < 0 ? 0 : sy >= NL ? NL - 1 : sy;
+            if (INIDISP(y) & 0x80) { if (!rigid) continue; y = y00; }
+            if (!(TM(y) & (1 << bg))) continue;
+            const int from = sy + 1 - (((sy + 1) % blocks) + blocks) % blocks;
+            if (from != have) {
+                have = from;
+                memset(row, 0, sizeof row);
+                s_trow = !tmap ? 0 : sy < 0 || sy >= NL ? 2 : 1; s_trow_y = s_tview.y + from;
+                const unsigned my = (unsigned)(from + (rigid ? vs : VS(y, bg))), mx = (unsigned)((rigid ? hs : HS(y, bg)) + cx0);
+                any |= m7 ? Mode7Row(f, my, mx, cx1 - cx0, &row[XOFF + cx0]) : BgRow(f, y, bg, my, mx, cx1 - cx0, &row[XOFF + cx0]);
+                s_trow = 0;
+            }
+            for (int x = cx0; x < cx1; x++) {
+                int bx = x - ((x % blocks) + blocks) % blocks;
+                if (bx < cx0) bx = cx0;
+                memcpy(s_bg[bg][sy + MARGIN][x + XOFF], row[bx + XOFF], sizeof(Texel));
+            }
+        }
+    } else
     for (int ly = 0; ly < LH; ly++) {
         const int sy = ly - MARGIN;
         const int y = sy < 0 ? 0 : sy >= NL ? NL - 1 : sy;
+        s_trow = !tmap ? 0 : sy < 0 || sy >= NL ? 2 : 1;
+        s_trow_y = s_tview.y + sy + 1;
         if (rigid) {
             if (!(TM(y) & (1 << bg))) continue;             /* rigid and off everywhere */
             if (sy >= 0 && sy < NL && s_odd[sy])            /* a line with its own scroll */
-                any |= BgRow(f, y, bg, (unsigned)(sy + 1 + VS(y, bg)), (unsigned)(HS(y, bg) + s_colx0), s_colx1 - s_colx0, &s_bg[bg][ly][XOFF + s_colx0]);
+                any |= BgRow(f, y, bg, (unsigned)(sy + 1 + VS(y, bg)), (unsigned)(HS(y, bg) + cx0), cx1 - cx0, &s_bg[bg][ly][XOFF + cx0]);
             else if (m7)
                 any |= Mode7Row(f, (unsigned)(sy + 1 + vs), (unsigned)(hs + s_colx0), s_colx1 - s_colx0, &s_bg[bg][ly][XOFF + s_colx0]);
             else
-                any |= BgRow(f, y, bg, (unsigned)(sy + 1 + vs), (unsigned)(hs + s_colx0), s_colx1 - s_colx0, &s_bg[bg][ly][XOFF + s_colx0]);
+                any |= BgRow(f, y, bg, (unsigned)(sy + 1 + vs), (unsigned)(hs + cx0), cx1 - cx0, &s_bg[bg][ly][XOFF + cx0]);
         } else {
             if (sy < 0 || sy >= NL || (INIDISP(y) & 0x80) || !(TM(y) & (1 << bg))) continue;
+            s_trow = 0;
             any |= BgRow(f, y, bg, (unsigned)(sy + 1 + VS(y, bg)), (unsigned)HS(y, bg), 256, &s_bg[bg][ly][XOFF]);
         }
     }
+    s_trow = 0;
+    /* The start of a battle: the enemies (BG1) slide in from the left by the scroll of their lines, 36 px a field; what is still
+     * left of the old edge is in video memory and is shown on the wide picture (from behind: the same at the right). 256 = hidden. */
+    if (s_wbat && bg == 0 && blocks == 1)
+        for (int y = 0; y < NL; y++) {
+            const int h = HS(y, 0) & 511;
+            if ((INIDISP(y) & 0x80) || !(TM(y) & 1) || !h || h == 256) continue;
+            int x0 = h < 256 ? -h : 256, x1 = h < 256 ? 0 : 768 - h;
+            if (x0 < -XOFF) x0 = -XOFF;
+            if (x1 > 256 + XOFF) x1 = 256 + XOFF;
+            if (x1 > x0) any |= BgRow(f, y, 0, (unsigned)(y + 1 + VS(y, 0)), (unsigned)(h + x0), x1 - x0, &s_bg[0][y + MARGIN][XOFF + x0]);
+        }
     /* FF2: sub-screen math baked here, before the trailing edges are copied (those are already baked).
      * BG1 against itself is add+halve = unchanged (SubMathOk), so only BG2 (and BG3) are baked. */
     if (bg != 0) SubBake(f, bg);
@@ -932,7 +997,8 @@ static void BuildBg(const Ff2Field *f, int bg)
      * (same world place: shifted by this field's move), where they were on screen or copied
      * the same way; the leading margins and the screen itself stay freshly built. */
     /* (the wide world map: its plane is right all around, nothing to keep) */
-    if (rigid && any && !(m7 && s_wmap) && s_prevbank && s_prev.ok && s_prev.rigid[bg] && s_prev.key[bg] == s_cur.key[bg]) {
+    /* (a town: BG1's from the map, BG2 is complete in video memory) */
+    if (rigid && blocks == 1 && any && !(m7 && s_wmap) && !(s_town && bg < 2) && s_prevbank && s_prev.ok && s_prev.rigid[bg] && s_prev.key[bg] == s_cur.key[bg]) {
         int dx = (hs - s_prev.hs[bg]) & (s_cur.ww[bg] - 1), dy = (vs - s_prev.vs[bg]) & (s_cur.wh[bg] - 1);
         if (dx >= s_cur.ww[bg] / 2) dx -= s_cur.ww[bg];
         if (dy >= s_cur.wh[bg] / 2) dy -= s_cur.wh[bg];
@@ -1090,10 +1156,11 @@ static int GroupFor(int dx, int dy, int hud, const float lp[2], const float lc[2
 }
 
 /* OAM x (9 bits). On the wide world map 256..447 lie at the right of the old picture, not far at the left. */
+static uint8_t s_added[128];                             /* slots filled by AddPeople / AddRunners in this field */
 static int ObjX(int idx)
 {
     const int x = (s_oam[idx] & 0xff) | (((s_ohigh[idx >> 3] >> (idx & 7)) & 1) << 8);
-    return x >= (s_wmap ? 448 : 256) ? x - 512 : x;
+    return x >= (s_wmap || s_town || s_added[idx >> 1] ? 448 : 256) ? x - 512 : x;      /* (battles park sprites at x 384 and 492) */
 }
 /* World map, wide: a parked ship just outside the old picture. The game draws it to about 48 px beyond the edge (motion.bin
  * of run-wide1: always the same slots, tiles and offsets from its map tile), the wide picture sees 59 px: the
@@ -1131,6 +1198,169 @@ static void AddShips(const Ff2Field *f)
     (void)f;
 }
 
+/* TOWNSPEOPLE at the sides (step 6). The game keeps 12 people at $0900 (15 bytes each) and draws each as four 8x8 sprites ($00:B8B6), but
+ * leaves out every sprite outside the old 256 px ($00:BAF8), so people were cut in strips at the old edges. They go on walking out there,
+ * so the left out sprites are drawn here, each in its own slot, from the same tables in the ROM. The sprites of a picture were made
+ * one field earlier: s_ppl keeps the last fields, the one whose sprite list IS this picture's is used. Proven on 13546 recorded fields. */
+typedef struct { int ok; uint8_t buf[512], list[0xb8], clock, talk; uint16_t x, y; } People;
+static People s_ppl[4];                                  /* written by the main thread while the builder is idle */
+static unsigned s_ppl_n;
+static unsigned long long s_w_people, s_w_people_none, s_w_people_other;
+
+static void KeepPeople(void)
+{
+    const People *o = &s_ppl[(s_ppl_n - 1) & 3];
+    People *p = &s_ppl[s_ppl_n & 3];
+    p->ok = g_ram[0x1700] == 3;
+    memcpy(p->buf, g_ram + 0x300, sizeof p->buf);
+    p->x = (uint16_t)(g_ram[0x65a] | g_ram[0x65b] << 8);
+    p->y = (uint16_t)(g_ram[0x65c] | g_ram[0x65d] << 8);
+    p->talk = g_ram[0x6b1];
+    if (p->ok && p->talk && o->ok && o->x == p->x && o->y == p->y && !memcmp(o->buf, p->buf, sizeof p->buf)) {
+        memcpy(p->list, o->list, sizeof p->list);        /* everybody stands still while someone talks */
+        p->clock = o->clock; p->talk = o->talk;
+    } else {
+        memcpy(p->list, g_ram + 0x8fe, sizeof p->list);
+        p->clock = g_ram[0x67a];
+    }
+    ++s_ppl_n;
+}
+
+static void AddPeople(const Ff2Field *f)
+{
+    memset(s_added, 0, sizeof s_added);
+    if (!s_town || s_ppl_n < 4 || !(TM(FirstVisible(f)) & 0x10)) return;
+    static const uint8_t kBack[4] = {2, 1, 3, 4};        /* the last capture was made after this field, the one before it fits */
+    const People *p = NULL;
+    for (int i = 0; i < 4 && !p; i++) {
+        const People *q = &s_ppl[(s_ppl_n - kBack[i]) & 3];
+        if (q->ok && !memcmp(q->buf, f->oam, sizeof q->buf)) p = q;
+    }
+    if (!p) { ++s_w_people_other; p = &s_ppl[(s_ppl_n - 2) & 3]; if (!p->ok) return; }
+    const uint8_t *poses = RomPtr(0x14F846u), *bobs = RomPtr(0x14FCC6u), *code = RomPtr(0x00BB3Eu);
+    struct { uint8_t slot; int16_t x; uint8_t y, tile, attr; } add[48];
+    int n = 0, want = 0, have = 0;
+    const int count = p->list[0] < 12 ? p->list[0] : 12;
+    for (int i = 0, used = 0; i < count; i++) {
+        const uint8_t *q = p->list + 1 + 15 * i;         /* q[k] = $08FF + k */
+        if (!q[12]) continue;
+        unsigned at = 0x100;                             /* the pose: 16 bytes = 4 x (x, y, tile, attribute) */
+        const int kind = q[2] & 3;
+        if (kind) {                                      /* things: they turn or blink */
+            if (q[2] & 0x20) at |= kind == 1 ? (p->clock & 0x10u) << 2 : (((unsigned)p->clock >> code[q[2] >> 6]) & 0x0cu) << 2 & code[4 + kind];
+        } else if (q[13] & 2) {
+            at = (unsigned)code[((q[13] & 1) ? 0x10 : 8) + ((q[0] & 0x7f) >> 4)] << 5 & 0xff;
+        } else {
+            unsigned step = 0;
+            if (!(q[3] & 0x7f)) step = (q[2] & 0x20) ? p->clock >> 4 & 1u : 0;
+            else if (!(q[0] & 0x40)) step = q[9] ? q[0] >> 5 & 1u : p->talk ? p->clock >> 4 & 1u : q[0] >> 4 & 1u;
+            at = (((q[10] & 0x7fu) << 1) + step) << 4 & 0xff;
+        }
+        const int bob = (q[13] & 1) ? bobs[q[0] >> 2 & 0x1f] : 0;
+        for (int k = 0; k < 4; k++) {
+            const uint8_t *e = poses + at + 4 * k;
+            const int x = (q[5] * 16 + (uint8_t)(q[4] + e[0]) - p->x) & 0x3ff, y = (q[7] * 16 + (uint8_t)(q[6] + e[1]) - p->y) & 0x3ff;
+            const int slot = (k & 1 ? 96 : 64) + 2 * used + (k >> 1);
+            if (y >= 0xf0 || ((k & 1) && q[11])) continue;                      /* (behind a counter or in tall grass: no legs) */
+            const unsigned tile = e[2] + 0x20u * (unsigned)(i + 1);
+            const uint8_t oy = (uint8_t)(y - 4 - bob), attr = (uint8_t)(((e[3] + (tile >> 8)) & 0xf1) + 2 * q[14]);
+            if (x < 256) {                                                      /* the game draws this one: does it? */
+                ++want;
+                have += (s_oam[2 * slot] >> 8) == oy && (s_oam[2 * slot] & 0xff) == x;
+                continue;
+            }
+            const int sx = x >= 512 ? x - 1024 : x;
+            if (sx <= -XOFF - 8 || sx >= 256 + XOFF) continue;
+            add[n].slot = (uint8_t)slot; add[n].x = (int16_t)sx; add[n].y = oy; add[n].tile = (uint8_t)tile; add[n].attr = attr; ++n;
+        }
+        ++used;
+    }
+    if (want && have * 2 < want) { ++s_w_people_none; return; }                 /* nobody is drawn yet (a door opening) */
+    int put = 0;
+    for (int k = 0; k < n; k++) {
+        const int idx = 2 * add[k].slot, y = s_oam[idx] >> 8;
+        if (y < 0xe0) continue;                                                 /* the game uses this slot */
+        s_oam[idx] = (uint16_t)((add[k].x & 0xff) | add[k].y << 8);
+        s_oam[idx + 1] = (uint16_t)(add[k].tile | add[k].attr << 8);
+        s_ohigh[idx >> 3] = (uint8_t)((s_ohigh[idx >> 3] & ~(3 << (idx & 7))) | ((add[k].x >> 8) & 1) << (idx & 7));
+        s_added[add[k].slot] = 1;
+        put = 1;
+    }
+    s_w_people += (unsigned)put;
+}
+
+/* RUNNING AWAY from a battle (step 6c). $02:80D0 walks every hero 2 px a field to the right (1 when slowed) and switches him off at
+ * x = 240, just before the old edge; on the wide picture he vanished in the middle of the ground. From there on he is drawn here,
+ * in his own slots (88 + 8n + 2..7), with the same speed and the two steps of the walk in turn (8 fields each), until he is off the
+ * wide picture. (The second step is made from the first: his pose before that may still be "standing, facing the enemy".) In a battle from behind everything is mirrored and they leave at the left. */
+typedef struct { uint16_t at[6][2]; } Body;              /* x | y << 8 (as OAM), tile | attribute << 8 */
+static struct Runner { int shown, n, on, pose; unsigned frame, since; int x[8]; unsigned fr[8]; double gx, v; Body a, b; } s_run[5];
+static unsigned long long s_w_runners;
+static int BodyX(const Body *b)                          /* his left edge; facing right the right half comes first */
+{
+    const uint8_t l = (uint8_t)b->at[0][0], q = (uint8_t)b->at[1][0];
+    return (uint8_t)(l - q) == 8 ? q : l;
+}
+static void OtherStep(const Body *a, Body *b)            /* the walk: legs = tiles 4, 5 or 12, 13 of his 16 x 24 px */
+{
+    *b = *a;
+    const unsigned t = a->at[0][1] & 0xff, l = (a->at[4][1] - t) & 0xff, m = (a->at[5][1] - t) & 0xff;
+    const int d = l == 4 && m == 5 ? 8 : l == 12 && m == 13 ? -8 : 0;
+    for (int i = 4; i < 6; i++) b->at[i][1] = (uint16_t)((a->at[i][1] & 0xff00) | ((a->at[i][1] + d) & 0xff));
+}
+static int SameBody(const Body *a, const Body *b)
+{
+    for (int i = 0; i < 6; i++)
+        if (a->at[i][1] != b->at[i][1] || (uint8_t)((a->at[i][0] & 0xff) - BodyX(a)) != (uint8_t)((b->at[i][0] & 0xff) - BodyX(b))) return 0;
+    return 1;
+}
+static void AddRunners(const Ff2Field *f)
+{
+    if (!s_wbat) { memset(s_run, 0, sizeof s_run); return; }
+    for (int h = 0; h < 5; h++) {
+        struct Runner *r = &s_run[h];
+        const int slot = 90 + 8 * h;
+        Body now;
+        int shown = 1;
+        for (int i = 0; i < 6; i++) {
+            now.at[i][0] = s_oam[2 * (slot + i)]; now.at[i][1] = s_oam[2 * (slot + i) + 1];
+            shown &= (now.at[i][0] >> 8) < 0xe0 && (now.at[i][1] & 0x1ff) != 0x1ff;         /* tile $1FF = nothing */
+        }
+        const unsigned gap = f->frame - r->frame;
+        r->frame = f->frame;
+        if (gap > 8) r->shown = r->on = r->n = 0;
+        if (shown) {
+            if (!r->shown || !SameBody(&now, &r->a)) r->since = f->frame;
+            r->a = now; r->shown = 1; r->on = 0;
+            r->x[r->n & 7] = BodyX(&now); r->fr[r->n & 7] = f->frame; ++r->n;
+            continue;
+        }
+        if (r->shown) {                                  /* gone since the last field: did he run over the edge? */
+            r->shown = 0; r->on = 0;
+            const int x = BodyX(&r->a);
+            if (r->n >= 6) {
+                const int k = (r->n - 5) & 7, l = (r->n - 1) & 7;
+                const double v = (double)(r->x[l] - r->x[k]) / (double)(r->fr[l] - r->fr[k]);
+                if ((x >= 228 && v >= 0.5 && v <= 8) || (x <= 20 && v <= -0.5 && v >= -8)) { r->on = 1; r->v = v; r->gx = x; r->pose = 0; OtherStep(&r->a, &r->b); ++s_w_runners; }
+            }
+            r->n = 0;
+        }
+        if (!r->on) continue;
+        r->gx += r->v * gap;
+        if (r->gx >= 256 + XOFF || r->gx <= -XOFF - 24) { r->on = 0; continue; }
+        if (f->frame - r->since >= 8) { r->pose ^= 1; r->since = f->frame; }
+        const Body *p = r->pose ? &r->b : &r->a;
+        for (int i = 0; i < 6; i++) {
+            const int idx = 2 * (slot + i), x = (int)floor(r->gx + 0.5) + (int8_t)(uint8_t)((p->at[i][0] & 0xff) - BodyX(p));
+            if (x <= -XOFF - 8 || x >= 256 + XOFF) continue;
+            s_oam[idx] = (uint16_t)((x & 0xff) | (r->a.at[i][0] & 0xff00));
+            s_oam[idx + 1] = p->at[i][1];
+            s_ohigh[idx >> 3] = (uint8_t)((s_ohigh[idx >> 3] & ~(3 << (idx & 7))) | ((x >> 8) & 1) << (idx & 7));
+            s_added[slot + i] = 1;
+        }
+    }
+}
+
 static void GroupSprites(const Ff2Field *f)
 {
     static const uint8_t sizes[8][2] = {{8,16},{8,32},{8,64},{16,32},{16,64},{32,64},{16,32},{16,32}};
@@ -1146,7 +1376,7 @@ static void GroupSprites(const Ff2Field *f)
         const int x = ObjX(idx);
         const int y = s_oam[idx] >> 8;
         const int size = sizes[obsel >> 5][(s_ohigh[idx >> 3] >> ((idx & 7) + 1)) & 1];
-        const int vis = x + size > (s_wmap ? -XOFF : 0) && x < (s_wmap ? 256 + XOFF : 256) && (y < NL || y + size > 256);
+        const int vis = x + size > (s_wmap || s_town || s_added[slot] ? -XOFF : 0) && x < (s_wmap || s_town || s_wbat ? 256 + XOFF : 256) && (y < NL || y + size > 256);
         s_cur.x[slot] = x; s_cur.y[slot] = y; s_cur.vis[slot] = vis;
         s_slot_group[slot] = 0;
         if (s_air.on && s_air.scene) {              /* stars: where the game puts them */
@@ -1377,7 +1607,7 @@ static void BuildObj(const Ff2Field *f, int what)
         if ((INIDISP(sy) & 0x80) || !(TM(sy) & 0x10)) continue;
         const int line = sy;
         const uint8_t obsel = OBSEL(sy);
-        const int xl = s_wmap ? -XOFF : 0, xr = s_wmap ? 256 + XOFF : 256;        /* what the layers show */
+        const int xw = s_wmap || s_town ? -XOFF : 0, xr = s_wmap || s_town || s_wbat ? 256 + XOFF : 256;        /* what the layers show */
         int found[128], nf = 0, nin = 0, tiles = 0;
         const uint8_t start = (R(sy)[63] & 0x80) ? (R(sy)[62] & 0xfe) : 0;
         for (int i = 0; i < 128; i++) {
@@ -1387,7 +1617,7 @@ static void BuildObj(const Ff2Field *f, int what)
             const int big = (s_ohigh[idx >> 3] >> ((idx & 7) + 1)) & 1;
             const int size = sizes[obsel >> 5][big];
             if (row < size) {
-                const int x = ObjX(idx);
+                const int x = ObjX(idx), xl = s_added[idx >> 1] ? -XOFF : xw;
                 if (x + size > xl && x < xr) {
                     if (x + size > 0 && x < 256 && nin++ >= 32 && !nolimits) break;      /* the PPU counts its own 256 px */
                     found[nf++] = idx;
@@ -1399,7 +1629,7 @@ static void BuildObj(const Ff2Field *f, int what)
             uint8_t row = (uint8_t)(line - (s_oam[idx] >> 8));
             const int big = (s_ohigh[idx >> 3] >> ((idx & 7) + 1)) & 1;
             const int size = sizes[obsel >> 5][big];
-            const int x = ObjX(idx);
+            const int x = ObjX(idx), xl = s_added[idx >> 1] ? -XOFF : xw;
             const int a1 = s_oam[idx + 1];
             const unsigned adr1 = (unsigned)(obsel & 7) << 13, adr2 = adr1 + ((unsigned)((obsel & 0x18) + 8) << 9);
             const unsigned objadr = (a1 & 0x100) ? adr2 : adr1;
@@ -1481,8 +1711,18 @@ static int EdgeColumns(const Ff2Field *f, int y, uint8_t hid[256])
     return n;
 }
 
+/* A town's curtain (doors, stairs): a rectangle that closes on the middle - blank lines above and below, window 1 at the left and
+ * right (1..254 = open). Returns the columns hidden at each side, -1 = no curtain. */
+static int Curtain(const Ff2Field *f, int y)
+{
+    const int l = R(y)[50], r = R(y)[51];
+    const int map = (BGMODE(y) & 7) == 7 && M7(y, 0) == 256;           /* the world map closes the same way */
+    return s_wide > 0 && s_town_on && (((BGMODE(y) & 0x77) == 1 && !(TM(y) & 8)) || map) && l + r == 255 && l < 128 ? l : -1;
+}
+
 static int EdgeWindowOk(const Ff2Field *f, int y)
 {
+    if (f->pic && Curtain(f, y) >= 0) return 1;
     uint8_t hid[256];
     return f->pic && EdgeColumns(f, y, hid) <= EDGE_MAX_COLS;
 }
@@ -1526,7 +1766,7 @@ static int Refuse(const Ff2Field *f)
         if ((BGMODE(y) & 7) == 1 && Mode7Field(f)) return 1;      /* mixed modes */
         /* FF2 (Dec 14): its fields keep MOSAIC = $03 (BG1+BG2 enabled, size 1 = no effect);
          * only a real mosaic (size > 1 on an enabled layer) is refused. */
-        if ((MOSAIC(y) & 0xf) && (MOSAIC(y) >> 4)) return 2;
+        if ((MOSAIC(y) & 0xf) && (MOSAIC(y) >> 4) && Curtain(f, y) < 0) return 2;
         if (TMW(y) && !EdgeWindowOk(f, y)) return 3;
         /* Dec 10 (Bone Dungeon B1: wading in the water = translucent sprites, CGADSUB $50 with
          * BG2 on the sub screen; 518 refused fields in that room, each a plain picture without
@@ -1593,6 +1833,14 @@ static void ClipOverlay(const Ff2Field *f, int y)
 /* The presenter's rules on the CPU at the field's own position, vs the real picture. */
 static long SelfCheck(const Ff2Field *f, int *fx, int *fy)
 {
+    /* The world map in blocks behind the curtain: where the curtain cuts a block, the engine's picture takes the colour at the cut, not at
+     * the block's own left edge (the console, and the engine itself in the other modes, take the latter): that one part block is left out. */
+    int cut0 = 0, cut1 = 0;
+    if (Mode7Field(f)) {
+        const int y0 = FirstVisible(f), b = (MOSAIC(y0) & 1) ? (MOSAIC(y0) >> 4) + 1 : 1;
+        cut0 = Curtain(f, y0);
+        if (b > 1 && cut0 > 0) cut1 = (cut0 + b - 1) / b * b;
+    }
     long bad = 0;
     static uint32_t met[32768];         /* s_recolour: the picture's colour for each built colour */
     if (s_recolour) memset(met, 0, sizeof met);
@@ -1600,6 +1848,7 @@ static long SelfCheck(const Ff2Field *f, int *fx, int *fy)
         const uint8_t *row = f->pic + (size_t)sy * f->pitch;
         for (int sx = 0; sx < 256; sx++) {
             uint32_t argb;
+            if (sx >= cut0 && sx < cut1) continue;
             if (s_overlay[sy][sx] >> 31) {
                 argb = s_overlay[sy][sx];
             } else {
@@ -1610,6 +1859,7 @@ static long SelfCheck(const Ff2Field *f, int *fx, int *fy)
                     if ((t[0] & 0x8000) && t[1] > z) { z = t[1]; col = t[0] & 0x7fff; }
                 }
                 const uint16_t *o = s_obj[sy + MARGIN][sx + XOFF];
+                if ((sx < 8 || s_wbat) && (o[0] & 0x8000) && s_added[o[1] & 0x7f]) continue;   /* a person the game cuts off at its left edge; a runner */
                 if ((o[0] & 0x8000) && ((unsigned)(o[1] & 0xf000) | 0xffe) > z) col = o[0] & 0x7fff;
                 argb = s_lut[col];
             }
@@ -1663,6 +1913,10 @@ static void Report(void)
         fprintf(stderr, "[ff2_layers] widescreen: %llu world map fields 342 wide, %llu battles, %llu menus stretched, %llu other screens (black sides), %llu plain pictures with the "
                         "last sides, %llu black, %llu pictures without layers; SIDES GONE %u times; parked ships added at the sides: %llu fields\n",
                 s_w_maps, s_w_battles, s_w_menus, s_w_narrow, s_w_held, s_w_black, s_w_bare, s_w_lost, s_w_ships);
+        fprintf(stderr, "[ff2_layers] towns / dungeons wide: %llu fields (%llu with the last proven map, %llu with an open door or the like, %llu in blocks); map not found: %llu; world map closing or opening in blocks: %llu fields\n",
+                s_w_towns, s_w_town_old, s_w_town_door, s_w_town_mosaic, s_w_town_lost, s_w_map_mosaic);
+        fprintf(stderr, "[ff2_layers] townspeople completed at the sides: %llu fields; not (nobody drawn yet): %llu; sprite list not recognised: %llu; heroes who ran off the wide battle: %llu\n",
+                s_w_people, s_w_people_none, s_w_people_other, s_w_runners);
         fprintf(stderr, "[ff2_layers] battle fades (blocks) drawn wide: %llu; battle pictures not built for another reason: %llu; background lines without sides: %llu\n",
                 s_w_bat_mosaic, s_w_bat_held, s_w_bat_lines);
         fprintf(stderr, "[ff2_layers] battle boxes stretched: %llu fields; a window over the line: %llu\n", s_w_boxes, s_w_boxes_not);
@@ -1996,7 +2250,7 @@ static void WideRow(const Ff2Field *f, int y, uint16_t back)
     Bank *B = s_build;
     uint32_t *o = B->wover[y];
     for (int k = 0; k < WIDE; k++) { B->wback[y][k][0] = back; B->wback[y][k][1] = 0; }
-    if ((!s_wmap && !s_wbat) || (INIDISP(y) & 0x80)) {
+    if ((!s_wmap && !s_wbat && !s_town) || (INIDISP(y) & 0x80)) {
         for (int k = 0; k < WIDE; k++) o[k] = k < EXT || k >= EXT + 256 ? 0xff000000u : s_overlay[y][k - EXT];
         return;
     }
@@ -2004,6 +2258,14 @@ static void WideRow(const Ff2Field *f, int y, uint16_t back)
     for (int k = 0; k < WIDE; k++) {
         const uint32_t c = clip ? s_overlay[y][k * 256 / WIDE] : 0;
         o[k] = c == 0xff000000u ? c : 0;
+    }
+    const int cur = s_town || s_wmap ? Curtain(f, y) : -1;
+    if (cur > 1) {                      /* the curtain closes over the whole wide picture, not over the old one */
+        const int h = ((cur - 1) * (WIDE / 2) + 63) / 127;
+        const uint8_t *q = f->pic + (size_t)y * f->pitch;
+        const uint32_t c = 0xff000000u | (uint32_t)q[2] << 16 | (uint32_t)q[1] << 8 | q[0];
+        for (int k = 0; k < h; k++) o[k] = o[WIDE - 1 - k] = c;
+        s_any_blank = 1;
     }
 }
 
@@ -2019,6 +2281,10 @@ static void KeepSides(const Ff2Field *f, int kind)
             if (s_build->wover[y][k] >> 31) { s_side[y][k] = 0; continue; }
             const uint16_t *t = s_bg[bg][y + MARGIN][k + MARGIN];
             unsigned col = (t[0] & 0x8000 ? t[0] : s_build->wback[y][k][0]) & 0x7fff, z = t[0] & 0x8000 ? t[1] : 0, rank = 4096;
+            if (kind == 3) {
+                const uint16_t *q = s_bg[1][y + MARGIN][k + MARGIN];
+                if ((q[0] & 0x8000) && q[1] > z) { z = q[1]; col = q[0] & 0x7fff; }
+            }
             for (int g = 0; g < s_ngrp; g++) {
                 if (s_grp_air[g] || kind == 2) continue;
                 const uint16_t *q = s_grp[g][y + MARGIN][k + MARGIN];
@@ -2059,10 +2325,21 @@ static void BattleSides(const Ff2Field *f)
     for (int y = 0; y < NL; y++) {
         const int m = (MOSAIC(y) & 2) ? (MOSAIC(y) >> 4) + 1 : 1, from = (y + 1) - (y + 1) % m - 1;     /* the PPU counts its lines from 1 */
         blocks |= m > 1;
+        /* the enemies (BG1) slide in during the fade; its blocks are BG2's only then */
+        static Texel in[LW];
+        const int h = HS(y, 0) & 511, slide = !(INIDISP(y) & 0x80) && (TM(y) & 1) && !((MOSAIC(y) & 1) && (MOSAIC(y) >> 4)) && h && h != 256;
+        if (slide) {
+            int x0 = h < 256 ? -h : 248, x1 = h < 256 ? 8 : 768 - h;
+            if (x0 < -XOFF) x0 = -XOFF;
+            if (x1 > 256 + XOFF) x1 = 256 + XOFF;
+            memset(in, 0, sizeof in);
+            if (x1 > x0) BgRow(f, y, 0, (unsigned)(y + 1 + VS(y, 0)), (unsigned)(h + x0), x1 - x0, &in[XOFF + x0]);
+        }
         for (int k = 0; k < WIDE; k++) {
             if (k == EXT + 8) k = EXT + 248;
             const int x = k - EXT, bx = x - ((x % m) + m) % m;                 /* blocks count from the old left edge */
             const uint16_t *t = s_bg[1][from + MARGIN][bx + XOFF];
+            if (slide && (in[x + XOFF][0] & 0x8000) && (!(t[0] & 0x8000) || in[x + XOFF][1] > t[1])) t = in[x + XOFF];
             s_side[y][k] = (uint16_t)((t[0] & 0x8000 ? t[0] : f->cgram[0]) | 0x8000);
         }
     }
@@ -2078,7 +2355,7 @@ static int PlainWide(const Ff2Field *f, const char *why)
     int black = 1, map = 0, mode = -1, battle = 0;
     for (int y = 0; y < NL; y++) if (!(INIDISP(y) & 0x80) && (INIDISP(y) & 15)) {
         black = 0; mode = BGMODE(y) & 7; battle |= (BGMODE(y) & 0x27) == 1 && (TM(y) & 8);
-        map |= s_side_kind == 2 ? mode == 1 && (TM(y) & 8) : mode == 7;
+        map |= s_side_kind == 2 ? mode == 1 && (TM(y) & 8) : s_side_kind == 3 ? mode == 1 && !(TM(y) & 8) : mode == 7;
     }
     if (battle && !black && s_bat_on > 0) { BattleSides(f); map = 1; }
     if (black || mode) s_stretch = 0;
@@ -2150,6 +2427,8 @@ static void BuildField(const Ff2Field *f)
     if (s_bat_on < 0) {
         const char *b = getenv("FF2_WIDE_BATTLE"), *mn = getenv("FF2_WIDE_MENU");
         const char *bx = getenv("FF2_WIDE_BOXES");
+        const char *tw = getenv("FF2_WIDE_TOWN");
+        s_town_on = !(tw && tw[0] == '0');
         s_bat_on = !(b && b[0] == '0'); s_stretch_on = !(mn && mn[0] == '0'); s_boxes_on = !(bx && bx[0] == '0');
     }
     const int why = Refuse(f);
@@ -2179,10 +2458,16 @@ static void BuildField(const Ff2Field *f)
     ++s_fieldno;
     s_bg_used = 0;
     s_air.on = 0;
-    s_wmap = s_wbat = 0;
+    s_wmap = s_wbat = s_town = 0;
     if (s_wide > 0 && !s_menu && !Mode7Field(f)) {
         const int y0 = FirstVisible(f);
         s_wbat = s_bat_on && (BGMODE(y0) & 0x27) == 1 && (TM(y0) & 8);
+        int hs = 0, vs = 0;
+        if (!s_wbat && s_town_on && (BGMODE(y0) & 0x77) == 1 && (TM(y0) & 1) && !(TM(y0) & 8) && Rigid(f, 0, &hs, &vs))
+            s_town = Ff2Wide_Locate(f, &s_map_now, hs, vs, &s_tview);
+        if (!s_town && !s_wbat && s_map_now.kind == 3 && ++s_w_town_lost <= 30)
+            fprintf(stderr, "[ff2_layers] field %u: town map %d not found in the picture (mosaic %02x, lines %d)\n", f->frame, s_map_now.number, MOSAIC(y0), f->visible_lines);
+        if (s_town) { s_w_town_old += s_tview.map != &s_map_now; s_w_town_door += s_tview.bad != 0; s_w_town_mosaic += (MOSAIC(y0) >> 4) != 0; }
     }
     if (s_wide > 0 && Mode7Field(f)) {
         /* the world map; not the trip through space (one zoom other than 1:1 for all lines: a planet on black) */
@@ -2192,8 +2477,8 @@ static void BuildField(const Ff2Field *f)
         /* (a picture that starts to zoom right after the wide map stays wide as long as the plane covers it) */
         s_wmap = flat || !same || s_world.fx || (s_side_ok && M7(y0, 0) <= 766);
     }
-    s_colx0 = s_wmap ? -XOFF : -MARGIN;
-    s_colx1 = s_wmap ? 256 + XOFF : 256 + MARGIN;
+    s_colx0 = s_wmap || s_town ? -XOFF : -MARGIN;
+    s_colx1 = s_wmap || s_town ? 256 + XOFF : 256 + MARGIN;
     memcpy(s_oam, f->oam, sizeof s_oam);
     memcpy(s_ohigh, f->high, sizeof s_ohigh);
     for (int bg = 0; bg < NBG; bg++) BuildBg(f, bg);   /* FF2: BG1 first - BG2's sub-screen bake reads it */
@@ -2241,6 +2526,8 @@ static void BuildField(const Ff2Field *f)
                 s_sdelay ? "ON (FF2_SPRITE_DELAY=1)" : "off (FF2_SPRITE_DELAY=1 = on, experiment)");
     }
     AddShips(f);
+    AddPeople(f);
+    AddRunners(f);
     static Ff2Field s_saved;
     static int s_saved_ok;
     if (s_sdelay && s_saved_ok && s_prev.ok && s_saved.frame + 1 == f->frame) {
@@ -2283,9 +2570,9 @@ static void BuildField(const Ff2Field *f)
         for (int x = 0; x < 256; x++) s_overlay[y][x] = v;
         if (!v && (CGWSEL(y) & 0xc0)) ClipOverlay(f, y);
         /* (a wide picture shows what the game hides at its edges: its row is made before that is drawn over) */
-        if (s_wide > 0 && (s_wmap || s_wbat)) WideRow(f, y, back);
+        if (s_wide > 0 && (s_wmap || s_wbat || s_town)) WideRow(f, y, back);
         if (!v && (TMW(y) & TM(y) & 0x17)) EdgeOverlay(f, y);
-        if (s_wide > 0 && !s_wmap && !s_wbat) WideRow(f, y, back);
+        if (s_wide > 0 && !s_wmap && !s_wbat && !s_town) WideRow(f, y, back);
     }
     ++s_built;
     const double t1 = Now();
@@ -2307,13 +2594,14 @@ static void BuildField(const Ff2Field *f)
     ++s_exact;
     if (s_wbat) BatFill(f);
     CalmQuake(f);
-    if (s_wmap) { ++s_w_maps; KeepSides(f, 1); }
+    if (s_wmap) { s_w_map_mosaic += (MOSAIC(FirstVisible(f)) & 1) && (MOSAIC(FirstVisible(f)) >> 4); ++s_w_maps; KeepSides(f, 1); }
     else if (s_wbat) { ++s_w_battles; KeepSides(f, 2); Boxes(f); }
+    else if (s_town) { ++s_w_towns; KeepSides(f, 3); }
     else if (s_wide > 0) { SidesLost(f, "a screen that is not wide yet"); s_side_ok = 0; }
     if (s_wide > 0) {
         s_stretch = s_menu && s_stretch_on && (s_stretch || s_was_black);
         s_was_black = !bright;
-        if (s_stretch) ++s_w_menus; else if (!s_wmap && !s_wbat) ++s_w_narrow;
+        if (s_stretch) ++s_w_menus; else if (!s_wmap && !s_wbat && !s_town) ++s_w_narrow;
     }
     GlideLog(f->frame, "ok", 1000.0 * (t2 - t0));
     ++s_version;
@@ -2342,6 +2630,7 @@ typedef struct {
     int any_blank, cam_on, glide;
     int menu;                        /* a menu (mode 0): no still softening */
     int boxes;                       /* widescreen: a battle whose boxes are stretched */
+    int town;                        /* widescreen: a town (BG1 + BG2 fill the picture) */
     int wbat, stretch;               /* widescreen: a battle (BG2 fills the picture) / a menu, stretched */
     int wmap, plain, held;           /* widescreen: fills the wide picture / a plain picture / with the last sides */
     int bg_dx[NBG], bg_dy[NBG], bg_cam[NBG];
@@ -2368,12 +2657,12 @@ static void Publish(int b, const Ff2Field *f)
     Pub *P = &s_pub[b];
     P->valid = s_valid;
     P->plain = P->held = 0;
-    P->wmap = s_wmap; P->wbat = s_wbat;
+    P->wmap = s_wmap; P->wbat = s_wbat; P->town = s_town;
     if (!s_valid && s_wide > 0 && s_on && f && f->pic) {
         P->held = PlainWide(f, s_plain_why);
         if (P->held && s_side_kind == 2) Boxes(f);
         P->boxes = s_boxes;
-        P->stretch = s_stretch; P->wbat = 0;
+        P->stretch = s_stretch; P->wbat = P->town = 0;
         P->valid = P->plain = 1;
         P->bank = &s_bank[b];
         P->version = ++s_version;
@@ -2616,6 +2905,9 @@ void Ff2Layers_AfterField(const Ff2Field *f)
         s_par[0] = (m & 4) ? k : 0; s_par[1] = (m & 2) ? k : 0;
         s_world.kind = g_ram[0x1700]; s_world.ride = g_ram[0x1704]; s_world.px = g_ram[0x1706]; s_world.py = g_ram[0x1707];
         memcpy(s_world.ship, g_ram + 0x1718, sizeof s_world.ship); s_world.fx = g_ram[0x0685] != 0;
+        if (s_wide > 0 && g_ram[0x1700] == 3) Ff2Wide_Capture(&s_map_now);
+        else s_map_now.kind = 0;
+        if (s_wide > 0) KeepPeople();
         s_whale = g_ram[0x1704] == 6;
         if (g_ram[0x1700] != 3) memcpy(s_full_raw, g_ram + 0x10000 + (s_whale ? 0x4200 : 0x2000), sizeof s_full_raw);
     }
@@ -2716,7 +3008,10 @@ static void Submit(const Pub *P, double t)
         moved |= ox || oy;
         SnesGpuLayer L = {&B->bg[bg][0][EXT], 256 + 2 * MARGIN, LH, LW, 1u + (unsigned)bg, P->version, kSnesGpuLayerScene,
                           mx + ox, m + oy, 0, 0, 0, 0};
-        if (P->wmap || (P->wbat && bg == 1)) { L.texels = B->bg[bg]; L.width = LW; L.x = m + ox; }
+        if (P->wmap || ((P->wbat || P->town) && bg < 2)) { L.texels = B->bg[bg]; L.width = LW; L.x = m + ox; }
+        else if (P->town) {      /* the text layer: only the columns the game shows of it (1..254; old window frames can lie beside them) */
+            L.clip_x0 = (ext + 1) * s_scale; L.clip_x1 = (ext + 255) * s_scale; L.clip_y0 = 0; L.clip_y1 = NL * s_scale;
+        }
         if (P->box[bg].on && u > 0) {                /* a menu box changing its size on the way */
             static Texel pic[NBG][LH][LW];
             static unsigned long long ver;
@@ -2769,7 +3064,7 @@ static void Submit(const Pub *P, double t)
         moved |= ox || oy;
         SnesGpuLayer o = {&B->grp[g][0][EXT], 256 + 2 * MARGIN, LH, LW, 8u + (unsigned)g, P->version, kSnesGpuLayerSprite,
                           mx + ox, m + oy, 0, 0, 0, 0};
-        if (P->wmap) { o.texels = B->grp[g]; o.width = LW; o.x = m + ox; }
+        if (P->wmap || P->town || P->wbat) { o.texels = B->grp[g]; o.width = LW; o.x = m + ox; }
         layers[n++] = o;
     }
     if (wide) {

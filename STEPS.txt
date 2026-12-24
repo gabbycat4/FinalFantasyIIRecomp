@@ -91,3 +91,49 @@ git --no-optional-locks push
 cd ~/Projects/FinalFantasyIISNESRecomp/build-port
 ./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide6.log 2>&1
 # COMMIT for 4b + 4c together: the commands under step 4b.
+
+# WIDE STEP 5 (Dec 24): towns, castles and caves full width.
+# FIRST the engine part that was missed in step 4b (skip if already done):
+cd ~/Projects/FinalFantasyIISNESRecomp/snesrecomp
+git --no-optional-locks add runner/src/desktop/opengl.c runner/src/desktop/opengl.h
+git --no-optional-locks commit -m "GPU layers: stretch only the part of the picture below a line (split_y)"
+git --no-optional-locks push
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks add snesrecomp
+git --no-optional-locks commit -m "Engine: split_y for the battle boxes"
+git --no-optional-locks push
+# Build:
+cd ~/Projects/FinalFantasyIISNESRecomp
+cmake --build build-port > build-port/build.log 2>&1; grep -n "FAILED\|error" build-port/build.log | head; ls -la build-port/FinalFantasyIISNESRecomp
+# play: a town, houses, an inn / shop, a castle, a cave; many doors and stairs; a battle in a cave
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide7.log 2>&1
+# COMMIT for step 5, when run-wide7 is good
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks add src/ff2_layers.c src/ff2_wide.c src/ff2_wide.h notes.txt STEPS.txt
+git --no-optional-locks commit -m "Widescreen step 5: towns, castles and caves full width"
+git --no-optional-locks push
+
+# WIDE STEP 6 (Dec 24): townspeople at the sides. Build as in step 5, then:
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide8.log 2>&1
+# COMMIT for 5 + 6 together, when run-wide8 is good
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks add src/ff2_layers.c src/ff2_wide.c src/ff2_wide.h notes.txt STEPS.txt
+git --no-optional-locks commit -m "Widescreen steps 5 and 6: towns, castles and caves full width, with their people"
+git --no-optional-locks push
+
+# WIDE STEP 6b (Dec 24): entering and leaving towns from the world map. Build as in step 5, then:
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide9.log 2>&1
+# COMMIT for 5 + 6 + 6b together, when run-wide9 is good: the commands under step 6.
+
+# WIDE STEP 6c (Dec 24): heroes run off the wide battle. Build as in step 5, then:
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide10.log 2>&1
+# COMMIT for 5 + 6 + 6b + 6c together, when run-wide10 is good: the commands under step 6.
+
+# WIDE STEP 6d (Dec 24): the run without turning back; enemies slide in from the wide edge. Build as in step 5, then:
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide11.log 2>&1
+# COMMIT for 5 + 6 + 6b + 6c + 6d together, when run-wide11 is good: the commands under step 6.
