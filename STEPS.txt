@@ -58,3 +58,15 @@ cmake --build build-port > build-port/build.log 2>&1; grep -n "FAILED\|error" bu
 cd ~/Projects/FinalFantasyIISNESRecomp/build-port
 ./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide3.log 2>&1
 # COMMIT for steps 3 + 3b, when run-wide3 is good: the commands under step 3.
+
+# WIDE STEP 4 (Dec 24): battles full width, menus stretched. Build:
+cd ~/Projects/FinalFantasyIISNESRecomp
+cmake --build build-port > build-port/build.log 2>&1; grep -n "FAILED\|error" build-port/build.log | head; ls -la build-port/FinalFantasyIISNESRecomp
+# play: battles in different places (start, spells, end), the menu (Item, Magic, Equip), a shop, save / load
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide4.log 2>&1
+# COMMIT for step 4, when run-wide4 is good
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks add src/ff2_layers.c notes.txt STEPS.txt
+git --no-optional-locks commit -m "Widescreen step 4: battles full width, menus fill the screen"
+git --no-optional-locks push

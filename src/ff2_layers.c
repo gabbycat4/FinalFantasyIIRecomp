@@ -207,7 +207,16 @@ static unsigned long long s_quake_fields;
 static int s_wide = -1, s_wmap;
 static int s_colx0 = -MARGIN, s_colx1 = 256 + MARGIN;     /* screen columns built for the BGs */
 static uint16_t s_side[NL][WIDE];                         /* the last wide picture's sides: SNES colour | 0x8000, 0 = black */
-static int s_side_ok;
+static int s_side_ok, s_side_kind;                        /* kind: 1 world map, 2 battle */
+/* Step 4 (user, Dec 24).
+ * BATTLES: the background is BG2, 32 x 18 tiles, no more scenery stored beside it. All 16 were read from the ROM (harness/bgs.py):
+ *   most tile rows repeat (every 1, 2, 6 or 7 tiles) and simply go on; the others (trees, columns, rocks) start again after
+ *   256 px without a visible seam; only the grassland's paths would be cut off: mirrored they close by themselves (her
+ *   choice). Enemies, party and boxes stay where they are. FF2_WIDE_BATTLE=0 = black sides.
+ * MENUS (mode 0: menu, shops, save / load, names): stretched over the full width, letters 1.24 x wider as in Mystic Quest.
+ *   A menu is only entered out of black, so nothing on the screen ever jumps into the stretch. FF2_WIDE_MENU=0 = in the middle. */
+static int s_wbat, s_bat_on = -1, s_stretch_on, s_stretch, s_was_black = 1;
+static unsigned long long s_w_battles, s_w_menus, s_w_bat_held, s_w_bat_lines, s_w_bat_mosaic;
 static unsigned s_side_frame, s_side_shown;               /* built / last shown (held) at */
 static unsigned long long s_w_maps, s_w_narrow, s_w_held, s_w_black, s_w_ships, s_w_bare;
 static unsigned s_w_lost, s_cam_jumps;
@@ -1645,9 +1654,11 @@ static void Report(void)
         fprintf(stderr, "[ff2_layers] helper thread: %llu fields adopted, %llu waited > 0.5 ms, longest wait %.3f ms\n",
                 s_waits, s_waited_late, 1000.0 * s_wait_max);
     if (s_wide > 0) {
-        fprintf(stderr, "[ff2_layers] widescreen: %llu world map fields 342 wide, %llu other screens (black sides), %llu plain pictures with the "
+        fprintf(stderr, "[ff2_layers] widescreen: %llu world map fields 342 wide, %llu battles, %llu menus stretched, %llu other screens (black sides), %llu plain pictures with the "
                         "last sides, %llu black, %llu pictures without layers; SIDES GONE %u times; parked ships added at the sides: %llu fields\n",
-                s_w_maps, s_w_narrow, s_w_held, s_w_black, s_w_bare, s_w_lost, s_w_ships);
+                s_w_maps, s_w_battles, s_w_menus, s_w_narrow, s_w_held, s_w_black, s_w_bare, s_w_lost, s_w_ships);
+        fprintf(stderr, "[ff2_layers] battle fades (blocks) drawn wide: %llu; battle pictures not built for another reason: %llu; background lines without sides: %llu\n",
+                s_w_bat_mosaic, s_w_bat_held, s_w_bat_lines);
         fprintf(stderr, "[ff2_layers] camera jumps (plain picture while the soft camera trails): %u, largest %.1f px\n", s_cam_jumps, s_cam_jump_max);
     }
     if (s_menu_fields) fprintf(stderr, "[ff2_layers] menus (mode 0) as layers: %llu fields, %llu with something moving, %llu box edges eased\n", s_menu_fields, s_menu_moving, s_box_steps);
@@ -1902,6 +1913,12 @@ static void CalmQuake(const Ff2Field *f)
         if (!h || abs(h) > 8) continue;
         for (int bg = 0; bg < 2; bg++) {
             if (s_cur.rigid[bg] || (!bg && SmallH(HS(y, 0), 256) != h)) continue;
+            if (s_wbat) {                       /* the whole wide line; the 16 px beyond it are the spare */
+                Texel *all = s_bg[bg][y + MARGIN];
+                if (h > 0) { memmove(all + h, all, sizeof(Texel) * (size_t)(LW - h)); memset(all, 0, sizeof(Texel) * (size_t)h); }
+                else { memmove(all, all - h, sizeof(Texel) * (size_t)(LW + h)); memset(all + LW + h, 0, sizeof(Texel) * (size_t)-h); }
+                continue;
+            }
             Texel *row = &s_bg[bg][y + MARGIN][XOFF];
             if (h > 0) { memmove(row + h, row, sizeof(Texel) * (size_t)(256 - h)); memset(row, 0, sizeof(Texel) * (size_t)h); }
             else { memmove(row, row - h, sizeof(Texel) * (size_t)(256 + h)); memset(row + 256 + h, 0, sizeof(Texel) * (size_t)-h); }
@@ -1912,12 +1929,67 @@ static void CalmQuake(const Ff2Field *f)
 /* Row y of the wide backdrop and overlay. A map that fills the picture: nothing over it, except blank lines and an
  * iris (stretched, so that it reaches both edges at the same moment); the columns the game hides at its own edges
  * (EdgeOverlay) are ordinary map here. Else: black sides. */
+static int BatPeriod(const uint16_t w[32])
+{
+    for (int p = 1; p <= 16; p++) {
+        int c = 0;
+        while (c + p < 32 && w[c] == w[c + p]) c++;
+        if (c + p == 32) return p;
+    }
+    return 0;
+}
+/* The battle background beyond its own 256 px, after the self-check: every line whose BG2 is the scenery (no vertical
+ * scroll, at most 8 px of shake sideways; the boxes' lines use the other half of the tilemap). */
+static void BatFill(const Ff2Field *f)
+{
+    static uint16_t w[18][32];
+    int per[18], mirror = 1;
+    const int y0 = FirstVisible(f);
+    const unsigned sc = BGXSC(y0, 1), base = (sc & 0xfc) << 8, tadr = ((BGTILE(y0) >> 4) & 0xf) << 12;
+    for (int ty = 0; ty < 18; ty++) {
+        for (int c = 0; c < 32; c++) w[ty][c] = f->vram[(base + (unsigned)(ty * 32 + c)) & 0x7fff];
+        per[ty] = BatPeriod(w[ty]);
+        if (ty < 8 && !per[ty]) mirror = 0;          /* the grassland: only its floor does not repeat */
+    }
+    for (int row = -1; row < NL; row++) {                /* (row -1: the first line of a mosaic's blocks) */
+        const int sy = row < 0 ? 0 : row;
+        if ((INIDISP(sy) & 0x80) || !(TM(sy) & 2)) continue;
+        int h = HS(sy, 1) & 1023;
+        if (h >= 512) h -= 1024;
+        const int my = row + 1, ty = my >> 3;
+        if (ty >= 18) break;
+        if (h < -8 || h > 8 || (VS(sy, 1) & 511)) { ++s_w_bat_lines; continue; }
+        const uint16_t *mtab = BgMathOn(f, sy, 1) ? BgMathTable(f, sy) : 0;
+        const int bg3top = (BGMODE(sy) & 8) != 0;
+        for (int lx = 0; lx < LW; lx++) {
+            const int x = lx - XOFF, mx = x + h;                            /* place in the background */
+            if (mx >= 0 && mx < 256 && x >= 0 && x < 256) continue;          /* built already */
+            int c = mx >> 3;
+            unsigned e;
+            if (per[ty]) { c %= per[ty]; e = w[ty][c < 0 ? c + per[ty] : c]; }
+            else if (!mirror || (c >= 0 && c < 32)) e = w[ty][c & 31];
+            else if (c >= 32 && w[ty][30] == w[ty][31]) e = w[ty][31];      /* plain grass up to the edge: it goes on */
+            else e = w[ty][c < 0 ? -1 - c : 63 - c] ^ 0x4000u;
+            const unsigned px = (unsigned)mx & 7, py = (e & 0x8000) ? 7 - ((unsigned)my & 7) : (unsigned)my & 7;
+            const unsigned sh = (e & 0x4000) ? px : 7 - px, a = (tadr + (e & 0x3ff) * 16 + py) & 0x7fff;
+            const unsigned p = f->vram[a], q = f->vram[(a + 8) & 0x7fff];
+            const unsigned col = ((p >> sh) & 1) | ((p >> (8 + sh)) & 1) << 1 | ((q >> sh) & 1) << 2 | ((q >> (8 + sh)) & 1) << 3;
+            Texel *t = &s_bg[1][row + MARGIN][lx];
+            if (!col) { (*t)[0] = (*t)[1] = 0; continue; }
+            const unsigned ci = ((e >> 10) & 7) * 16 + col;
+            (*t)[0] = mtab ? mtab[ci] : (uint16_t)((f->cgram[ci] & 0x7fff) | 0x8000);
+            (*t)[1] = (uint16_t)(BgDepth(1, (e >> 13) & 1, bg3top) << 12 | 0xfff);
+        }
+    }
+    s_bg_used |= 2u;
+}
+
 static void WideRow(const Ff2Field *f, int y, uint16_t back)
 {
     Bank *B = s_build;
     uint32_t *o = B->wover[y];
     for (int k = 0; k < WIDE; k++) { B->wback[y][k][0] = back; B->wback[y][k][1] = 0; }
-    if (!s_wmap || (INIDISP(y) & 0x80)) {
+    if ((!s_wmap && !s_wbat) || (INIDISP(y) & 0x80)) {
         for (int k = 0; k < WIDE; k++) o[k] = k < EXT || k >= EXT + 256 ? 0xff000000u : s_overlay[y][k - EXT];
         return;
     }
@@ -1929,16 +2001,19 @@ static void WideRow(const Ff2Field *f, int y, uint16_t back)
 }
 
 /* Keep this field's sides (at the field's own position) for plain pictures that may follow. */
-static void KeepSides(const Ff2Field *f)
+static int SideIn(void) { return s_side_kind == 2 ? 8 : 1; }      /* columns the game hides at each of its own edges */
+static void KeepSides(const Ff2Field *f, int kind)
 {
+    s_side_kind = kind;
+    const int in = SideIn(), bg = kind == 2 ? 1 : 0;
     for (int y = 0; y < NL; y++)
         for (int k = 0; k < WIDE; k++) {
-            if (k == EXT + 1) k = EXT + 255;        /* the old picture is not needed, but for the two columns the game hides */
+            if (k == EXT + in) k = EXT + 256 - in;        /* the old picture is not needed, but for the two columns the game hides */
             if (s_build->wover[y][k] >> 31) { s_side[y][k] = 0; continue; }
-            const uint16_t *t = s_bg[0][y + MARGIN][k + MARGIN];
+            const uint16_t *t = s_bg[bg][y + MARGIN][k + MARGIN];
             unsigned col = (t[0] & 0x8000 ? t[0] : s_build->wback[y][k][0]) & 0x7fff, z = t[0] & 0x8000 ? t[1] : 0, rank = 4096;
             for (int g = 0; g < s_ngrp; g++) {
-                if (s_grp_air[g]) continue;
+                if (s_grp_air[g] || kind == 2) continue;
                 const uint16_t *q = s_grp[g][y + MARGIN][k + MARGIN];
                 if (!(q[0] & 0x8000) || (q[1] & 0xfffu) >= rank) continue;
                 rank = q[1] & 0xfff;
@@ -1960,29 +2035,70 @@ static void SidesLost(const Ff2Field *f, const char *why)
             f->frame, why, BGMODE(y), TM(y), MOSAIC(y), CGWSEL(y), CGADSUB(y), INIDISP(y), M7(y, 0), M7(NL - 1, 0), s_world.kind);
 }
 
+/* A battle field that is shown as the game's own picture. Every battle fades in and out through a MOSAIC (blocks of 2-16 px
+ * while the brightness goes 0..15), about 16 fields each way: the background beside it is drawn new for this field, in the same
+ * blocks and the same light; else the sides would be black and pop in when the fade is over. */
+static void BattleSides(const Ff2Field *f)
+{
+    memset(s_bg[1], 0, sizeof s_bg[1]);
+    for (int row = -1; row < NL; row++) {
+        const int y = row < 0 ? 0 : row;
+        if (!(INIDISP(y) & 0x80) && (TM(y) & 2))
+            BgRow(f, y, 1, (unsigned)(row + 1 + VS(y, 1)), (unsigned)HS(y, 1), 256, &s_bg[1][row + MARGIN][XOFF]);
+    }
+    BatFill(f);
+    s_side_kind = 2;
+    int blocks = 0;
+    for (int y = 0; y < NL; y++) {
+        const int m = (MOSAIC(y) & 2) ? (MOSAIC(y) >> 4) + 1 : 1, from = (y + 1) - (y + 1) % m - 1;     /* the PPU counts its lines from 1 */
+        blocks |= m > 1;
+        for (int k = 0; k < WIDE; k++) {
+            if (k == EXT + 8) k = EXT + 248;
+            const int x = k - EXT, bx = x - ((x % m) + m) % m;                 /* blocks count from the old left edge */
+            const uint16_t *t = s_bg[1][from + MARGIN][bx + XOFF];
+            s_side[y][k] = (uint16_t)((t[0] & 0x8000 ? t[0] : f->cgram[0]) | 0x8000);
+        }
+    }
+    s_w_bat_mosaic += (unsigned)blocks;
+    s_side_ok = 1;
+    s_side_frame = s_side_shown = f->frame;
+}
+
 /* A field shown as the plain picture (refused or WRONG): the picture itself in the middle; beside it the last sides if
  * this still is the world map, else black. Returns 1 when sides were kept. */
 static int PlainWide(const Ff2Field *f, const char *why)
 {
-    int black = 1, map = 0;
-    for (int y = 0; y < NL; y++) if (!(INIDISP(y) & 0x80) && (INIDISP(y) & 15)) { black = 0; map |= (BGMODE(y) & 7) == 7; }
+    int black = 1, map = 0, mode = -1, battle = 0;
+    for (int y = 0; y < NL; y++) if (!(INIDISP(y) & 0x80) && (INIDISP(y) & 15)) {
+        black = 0; mode = BGMODE(y) & 7; battle |= (BGMODE(y) & 0x27) == 1 && (TM(y) & 8);
+        map |= s_side_kind == 2 ? mode == 1 && (TM(y) & 8) : mode == 7;
+    }
+    if (battle && !black && s_bat_on > 0) { BattleSides(f); map = 1; }
+    if (black || mode) s_stretch = 0;
+    s_was_black = black;
     const int hold = s_side_ok && !black && map && f->frame - s_side_frame < 120;
     if (black) { s_side_ok = 0; ++s_w_black; }
-    else if (hold) { ++s_w_held; s_side_shown = f->frame; }
+    else if (hold) {
+        ++s_w_held; s_side_shown = f->frame;
+        if (s_side_kind == 2 && !(MOSAIC(100) >> 4) && s_w_bat_held++ < 10)     /* what is left to teach the builder (none in the recordings) */
+            fprintf(stderr, "[ff2_layers] field %u: battle picture not built (%s; tm %02x ts %02x cgadsub %02x cgwsel %02x mosaic %02x): sides without its effect\n",
+                    f->frame, why, TM(100), TS(100), CGADSUB(100), CGWSEL(100), MOSAIC(100));
+    }
     else { SidesLost(f, why); s_side_ok = 0; }
+    const int in = SideIn();
     for (int y = 0; y < NL; y++) {
         uint32_t *o = s_build->wover[y];
         const int dark = (INIDISP(y) & 0x80) != 0;
         const unsigned l = INIDISP(y) & 15;
         for (int k = 0; k < WIDE; k++) {
-            const unsigned c = k <= EXT || k >= EXT + 255 ? s_side[y][k] : 0;
+            const unsigned c = k < EXT + in || k >= EXT + 256 - in ? s_side[y][k] : 0;
             o[k] = !hold || dark || !(c & 0x8000) ? 0xff000000u :
                 0xff000000u | (uint32_t)level(c & 31, l) << 16 | (uint32_t)level((c >> 5) & 31, l) << 8 | level((c >> 10) & 31, l);
         }
         if (dark) continue;
         const uint8_t *p = f->pic + (size_t)y * f->pitch;
         for (int x = 0; x < 256; x++, p += 4)
-            if (!hold || (x > 0 && x < 255)) o[EXT + x] = 0xff000000u | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
+            if (!hold || (x >= in && x < 256 - in)) o[EXT + x] = 0xff000000u | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0];
     }
     return hold;
 }
@@ -2006,6 +2122,10 @@ static void BuildField(const Ff2Field *f)
     if (!s_on || !f || !f->pic) { s_prev.ok = 0; return; }
     ++s_fields;
     if (s_wide < 0) s_wide = Ff2Screen_Wide();
+    if (s_bat_on < 0) {
+        const char *b = getenv("FF2_WIDE_BATTLE"), *mn = getenv("FF2_WIDE_MENU");
+        s_bat_on = !(b && b[0] == '0'); s_stretch_on = !(mn && mn[0] == '0');
+    }
     const int why = Refuse(f);
     if (why >= 0) { ++s_refused[why]; s_plain_why = kRefuse[why]; CameraJump(f, s_plain_why); s_prev.ok = 0; GlideLog(f->frame, kRefuse[why], 0); return; }
     int bright = 15;
@@ -2033,7 +2153,11 @@ static void BuildField(const Ff2Field *f)
     ++s_fieldno;
     s_bg_used = 0;
     s_air.on = 0;
-    s_wmap = 0;
+    s_wmap = s_wbat = 0;
+    if (s_wide > 0 && !s_menu && !Mode7Field(f)) {
+        const int y0 = FirstVisible(f);
+        s_wbat = s_bat_on && (BGMODE(y0) & 0x27) == 1 && (TM(y0) & 8);
+    }
     if (s_wide > 0 && Mode7Field(f)) {
         /* the world map; not the trip through space (one zoom other than 1:1 for all lines: a planet on black) */
         int flat = 1, same = 1;
@@ -2132,8 +2256,10 @@ static void BuildField(const Ff2Field *f)
         const uint32_t v = (INIDISP(y) & 0x80) ? 0xff000000u : 0;
         for (int x = 0; x < 256; x++) s_overlay[y][x] = v;
         if (!v && (CGWSEL(y) & 0xc0)) ClipOverlay(f, y);
+        /* (a wide picture shows what the game hides at its edges: its row is made before that is drawn over) */
+        if (s_wide > 0 && (s_wmap || s_wbat)) WideRow(f, y, back);
         if (!v && (TMW(y) & TM(y) & 0x17)) EdgeOverlay(f, y);
-        if (s_wide > 0) WideRow(f, y, back);
+        if (s_wide > 0 && !s_wmap && !s_wbat) WideRow(f, y, back);
     }
     ++s_built;
     const double t1 = Now();
@@ -2153,9 +2279,16 @@ static void BuildField(const Ff2Field *f)
         return;
     }
     ++s_exact;
-    if (s_wmap) { ++s_w_maps; KeepSides(f); }
-    else if (s_wide > 0) { ++s_w_narrow; SidesLost(f, "a screen that is not wide yet"); s_side_ok = 0; }
+    if (s_wbat) BatFill(f);
     CalmQuake(f);
+    if (s_wmap) { ++s_w_maps; KeepSides(f, 1); }
+    else if (s_wbat) { ++s_w_battles; KeepSides(f, 2); }
+    else if (s_wide > 0) { SidesLost(f, "a screen that is not wide yet"); s_side_ok = 0; }
+    if (s_wide > 0) {
+        s_stretch = s_menu && s_stretch_on && (s_stretch || s_was_black);
+        s_was_black = !bright;
+        if (s_stretch) ++s_w_menus; else if (!s_wmap && !s_wbat) ++s_w_narrow;
+    }
     GlideLog(f->frame, "ok", 1000.0 * (t2 - t0));
     ++s_version;
     s_valid = 1;
@@ -2182,6 +2315,7 @@ typedef struct {
     unsigned bg_used;
     int any_blank, cam_on, glide;
     int menu;                        /* a menu (mode 0): no still softening */
+    int wbat, stretch;               /* widescreen: a battle (BG2 fills the picture) / a menu, stretched */
     int wmap, plain, held;           /* widescreen: fills the wide picture / a plain picture / with the last sides */
     int bg_dx[NBG], bg_dy[NBG], bg_cam[NBG];
     int par;                         /* BG2 at par_k x the shown camera */
@@ -2207,9 +2341,10 @@ static void Publish(int b, const Ff2Field *f)
     Pub *P = &s_pub[b];
     P->valid = s_valid;
     P->plain = P->held = 0;
-    P->wmap = s_wmap;
+    P->wmap = s_wmap; P->wbat = s_wbat;
     if (!s_valid && s_wide > 0 && s_on && f && f->pic) {
         P->held = PlainWide(f, s_plain_why);
+        P->stretch = s_stretch; P->wbat = 0;
         P->valid = P->plain = 1;
         P->bank = &s_bank[b];
         P->version = ++s_version;
@@ -2227,6 +2362,7 @@ static void Publish(int b, const Ff2Field *f)
     P->par = s_par_ok;
     for (int a = 0; a < 2; a++) { P->par_k[a] = s_par[a]; P->par_frac[a] = s_par_frac[a]; }
     P->menu = s_menu;
+    P->stretch = s_wide > 0 && s_stretch;
     for (int k = 0; k < NBG; k++) if (s_box[k].on) P->box[k] = s_box[k]; else P->box[k].on = 0;
     for (int k = 0; k < NBG; k++) {
         P->bg_dx[k] = s_bg_dx[k]; P->bg_dy[k] = s_bg_dy[k]; P->bg_cam[k] = s_bg_cam[k];
@@ -2550,7 +2686,7 @@ static void Submit(const Pub *P, double t)
         moved |= ox || oy;
         SnesGpuLayer L = {&B->bg[bg][0][EXT], 256 + 2 * MARGIN, LH, LW, 1u + (unsigned)bg, P->version, kSnesGpuLayerScene,
                           mx + ox, m + oy, 0, 0, 0, 0};
-        if (P->wmap) { L.texels = B->bg[bg]; L.width = LW; L.x = m + ox; }
+        if (P->wmap || (P->wbat && bg == 1)) { L.texels = B->bg[bg]; L.width = LW; L.x = m + ox; }
         if (P->box[bg].on && u > 0) {                /* a menu box changing its size on the way */
             static Texel pic[NBG][LH][LW];
             static unsigned long long ver;
@@ -2660,6 +2796,7 @@ static void Submit(const Pub *P, double t)
         if (P->plain && !P->held) frame.soften = 0.0f;                        /* the title, fades: as before */
         frame.soften_radius = s_still_r;
     }
+    frame.view_x = EXT; frame.view_y = 0; frame.view_w = P->stretch ? 256 : 0; frame.view_h = NL;
     snesrecomp_gpu_layers_submit(&frame);
     ++s_pictures;
     if (moved) ++s_glide_pictures;
