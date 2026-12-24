@@ -128,7 +128,7 @@ void Ff2Screen_AfterConfig(void)
         const char *w = getenv("FF2_WHOLE_PIXELS");
         if (Ff2Screen_Wide()) {
             snesrecomp_opengl_set_smooth(1);
-            fprintf(stderr, "[ff2] WIDESCREEN 342 x 224, smooth last step (FF2_WIDE=0 = off; Whole pixels has no effect)\n");
+            fprintf(stderr, "[ff2] WIDESCREEN 342 x 224, smooth last step (Comfort: Widescreen = Off, or FF2_WIDE=0; Whole pixels has no effect)\n");
         } else if (!s_tv && w && w[0] == '1') {
             snesrecomp_opengl_set_tv(1);
             fprintf(stderr, "[ff2] whole-number scaling on the monitor (FF2_WHOLE_PIXELS=1)\n");

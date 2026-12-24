@@ -9,7 +9,7 @@
  *     every module keeps reading its FF2_* switch; a variable set on the command line wins
  *     for that run (testing), the menu shows it and changing the row overrides it;
  *   - "live" rows apply at once (camera, softening, shake, smoothing, flashes), the others
- *     at the next start (screen, pictures per second, whole pixels).
+ *     at the next start (screen, widescreen, pictures per second, whole pixels).
  */
 #include "ff2_comfort.h"
 
@@ -37,6 +37,8 @@ typedef struct {
 static const Row kRows[] = {
     {"Screen", "Screen", "FF2_SCREEN", "Monitor, or a 60 Hz plasma or CRT TV (TV fill = bigger)",
      3, {"Monitor", "TV 60 Hz", "TV fill"}, {"monitor", "tv", "tvfill"}, 0, 0},
+    {"Widescreen", "Widescreen", "FF2_WIDE", "16:9: see more of the maps and battles, menus fill it",
+     2, {"16:9", "Off"}, {"1", "0"}, 0, 0},
     {"Pictures/sec", "PicturesPerSecond", "FF2_PPS", "Pictures a second on the monitor (240 for the XG270)",
      3, {"60", "120", "240"}, {"60", "120", "240"}, 2, 0},
     {"Whole pixels", "WholePixels", "FF2_WHOLE_PIXELS", "Every game pixel the same size (borders), no shimmer",
@@ -212,11 +214,25 @@ void Ff2Comfort_AfterConfig(void)
 /* Dec 13: rows that do nothing in TV mode (plasma) are drawn dimmed there. Dec 15 (user, on the plasma: choosing
  * TV 60 Hz did not grey anything out): by the Screen row as it is set NOW, not by the mode the game was started
  * in; their value reads "monitor only" and the cursor steps over them. */
-static int MonitorOnly(int i)
+static int RowOf(const char *key)
 {
-    if (!s_val[0]) return 0;                    /* row 0 = Screen: Monitor */
+    for (int i = 0; i < NROWS; i++)
+        if (!strcmp(kRows[i].key, key)) return i;
+    return 0;
+}
+
+/* Why a row does nothing with the rows as they are set now (NULL = it works). Dec 24: Widescreen needs 120 or 240 pictures (the
+ * layers); the 16:9 picture is 5.6 x 4.8 screen pixels per game pixel, so "Whole pixels" cannot apply to it. */
+static const char *Unused(int i)
+{
     const char *k = kRows[i].key;
-    return !strcmp(k, "PicturesPerSecond") || !strcmp(k, "WholePixels") || !strcmp(k, "StillSoftening");
+    const int whole = !strcmp(k, "WholePixels"), wide = !strcmp(k, "Widescreen");
+    if (s_val[0])                               /* row 0 = Screen: a TV */
+        return whole || wide || !strcmp(k, "PicturesPerSecond") || !strcmp(k, "StillSoftening") ? "monitor only" : NULL;
+    const int fast = s_val[RowOf("PicturesPerSecond")] != 0;
+    if (wide && !fast) return "not at 60";
+    if (whole && fast && s_val[RowOf("Widescreen")] == 0) return "not in 16:9";
+    return NULL;
 }
 
 static void Draw(void)
@@ -227,14 +243,14 @@ static void Draw(void)
     snes_ovl_draw_text(d, PW, PH, 24, 16, "COMFORT", 0xFFFFFFFFu, 3);
     snes_ovl_draw_text(d, PW, PH, 210, 24, "Final Fantasy II", 0xFF90A0C0u, 1);
     for (int i = 0; i < NROWS; i++) {
-        const int y = 58 + i * 24;          /* 12 rows above the help text */
+        const int y = 56 + i * 22;          /* 13 rows above the help text */
         const int sel = i == s_sel;
-        if (sel) snes_ovl_fill_rect(d, PW, PH, 12, y - 4, PW - 24, 23, 0xFF2C3E6Cu);
-        const int dim = MonitorOnly(i);
+        if (sel) snes_ovl_fill_rect(d, PW, PH, 12, y - 4, PW - 24, 21, 0xFF2C3E6Cu);
+        const char *dim = Unused(i);
         snes_ovl_draw_text(d, PW, PH, 24, y, kRows[i].label,
                            dim ? 0xFF606878u : sel ? 0xFFFFFFFFu : 0xFFC8D0E0u, 2);
         char v[48];
-        if (dim) snprintf(v, sizeof v, "  monitor only");
+        if (dim) snprintf(v, sizeof v, "  %s", dim);
         else snprintf(v, sizeof v, sel ? "< %s >" : "  %s", kRows[i].names[s_val[i]]);
         const uint32_t col = dim ? 0xFF606878u : s_val[i] == kRows[i].def ? 0xFF90E090u : 0xFFFFD24Du;
         snes_ovl_draw_text(d, PW, PH, 264, y, v, col, 2);
@@ -283,11 +299,11 @@ static void Change(int dir)
 
 static void Move(int dir)
 {
-    do s_sel = (s_sel + NROWS + dir) % NROWS; while (MonitorOnly(s_sel));
+    do s_sel = (s_sel + NROWS + dir) % NROWS; while (Unused(s_sel));
     Draw();
 }
 
-static void Open(void) { s_open = 1; s_primed = 0; s_save_failed = 0; if (MonitorOnly(s_sel)) s_sel = 0; Draw(); }
+static void Open(void) { s_open = 1; s_primed = 0; s_save_failed = 0; if (Unused(s_sel)) s_sel = 0; Draw(); }
 static int IsOpen(void) { return s_open; }
 static void Close(void) { s_open = 0; }
 

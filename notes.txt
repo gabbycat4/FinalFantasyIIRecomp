@@ -746,3 +746,13 @@ WIDE STEP 7b (Dec 24; written, not built / played yet). Backup FF2_widescreen/be
        difference of a block 5 of 765, without the land 477); 16 sprites = 1 group. Picture shots/whale_fixed.png.
 WIDE STEP 7b RESULT (run-wide13.log, 12512 fields): user "Everything looked good", flew the moon ship, to the moon, a cave on the moon, battles there. WRONG 0 of 11567, SIDES GONE 0, camera jumps 0, 0 audio gaps, longest gap 14.0 ms.
        Steps 7 + 7b READY TO COMMIT (engine first). NEXT, step 8: a row "Widescreen" in the Comfort menu (16:9 / Off), both shapes tested, TV mode, README, AppImage. Left: the trip through space, title and opening have black sides.
+       Steps 7 + 7b committed and pushed (e58bb72, engine 8bac8ace).
+WIDE STEP 8 THE SWITCH (Dec 24; written, not built / played yet). Backup FF2_widescreen/before-step8/. Comfort row "Widescreen" (16:9 = default / Off; FF2_WIDE 1 / 0, config key Widescreen), next start, right under "Screen". Grey: on a TV
+       ("monitor only"), at 60 pictures ("not at 60"); Whole pixels is grey in 16:9 ("not in 16:9"). 13 rows: 22 px apart. README: section "Widescreen". Picture shots/comfort.png.
+       TO TEST: Off = the old shape everywhere; later the plasma. Then VERSION, release notes, AppImage.
+WIDE STEP 8 RESULT (run-wide14a / 14off.log, 4943 fields with Widescreen Off): the switch works, the old shape is back: WRONG 0 of 4503, 0 audio gaps. One bug (user, save state F1 = flying the moon ship at 58,227): the top right corner shows
+       land from the other side in the OLD shape too. Not from the widescreen: the original game does it (zoom 1024 at the top = 540 px right of the centre, the plane ends at 511), and the soft camera makes it a little bigger.
+WIDE STEP 8b (Dec 24; written, not built / played yet). Backup FF2_widescreen/before-step8b/. The real land (step 7) is used with Widescreen Off as well (and in TV mode with the layers). The self-check still compares with the game's own
+       corner. Offline: old shape at the moon ship's zoom, 16 views, 2.75 million points against the world map: 2926 wrong before, 0 now; all 2190 recorded pictures unchanged in both shapes; WRONG 0.
+WIDE STEP 8b RESULT (run-wide15off.log 3601 fields, run-wide15.log 1095 fields): user "everything is good" in both shapes. Off: WRONG 0 of 3161, 2009 airship fields, one camera jump of 1.6 px at a door (mosaic; as before the widescreen). 16:9 again:
+       WRONG 0 of 848, SIDES GONE 0. 0 audio gaps in both. Steps 8 + 8b READY TO COMMIT. NEXT, step 9: VERSION, release notes, AppImage, a test on the plasma, then the GitHub release.

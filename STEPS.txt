@@ -165,3 +165,26 @@ cmake --build build-port > build-port/build.log 2>&1; grep -n "FAILED\|error" bu
 cd ~/Projects/FinalFantasyIISNESRecomp/build-port
 ./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide13.log 2>&1
 # COMMIT for 7 + 7b together, when run-wide13 is good: the commit commands under step 7 (engine first).
+
+# WIDE STEP 8 (Dec 24): the Widescreen switch in the Comfort menu. Build:
+cd ~/Projects/FinalFantasyIISNESRecomp
+cmake --build build-port > build-port/build.log 2>&1; grep -n "FAILED\|error" build-port/build.log | head; ls -la build-port/FinalFantasyIISNESRecomp
+# start, Ctrl+M, Widescreen = Off, close the game
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide14a.log 2>&1
+# start again: the old shape. Play everything for a few minutes, then switch back to 16:9
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide14off.log 2>&1
+# COMMIT for step 8, when both are good
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks add src/ff2_comfort.c src/ff2_screen.c README.md notes.txt STEPS.txt
+git --no-optional-locks commit -m "Widescreen switch in the Comfort menu, README"
+git --no-optional-locks push
+
+# WIDE STEP 8b (Dec 24): the moon ship's corner with Widescreen Off. Build as in step 8, then (F1 = the whale in the air):
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide15off.log 2>&1
+# COMMIT for 8 + 8b together, when it is good
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks add src/ff2_comfort.c src/ff2_screen.c src/ff2_layers.c README.md notes.txt STEPS.txt
+git --no-optional-locks commit -m "Widescreen switch in the Comfort menu; real land in the moon ship's corner in both shapes; README"
+git --no-optional-locks push

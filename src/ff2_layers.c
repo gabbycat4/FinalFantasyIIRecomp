@@ -911,7 +911,7 @@ static void BuildBg(const Ff2Field *f, int bg)
                 s_build->m7[0x8100 + y] = on ? (uint16_t)fmin(s_air.za[y] * 16.0 + 0.5, 65535.0) : 0;
                 s_build->m7[0x8200 + y] = on ? (uint16_t)fmin(s_air.pza[y] * 16.0 + 0.5, 65535.0) : 0;
             }
-            s_air.land = s_wmap && !scene && s_land.ok;
+            s_air.land = !scene && s_land.ok;       /* in the old shape too: from the moon ship the GAME shows wrong land in the top right corner */
             if (s_air.land) { BuildLand(s_build->m7 + 0x8300, s_air.x0 & 1023); ++s_w_land; }
             s_land_cols = s_air.land ? s_build->m7 + 0x8300 : NULL;
             int any = 0;
@@ -3046,7 +3046,7 @@ void Ff2Layers_AfterField(const Ff2Field *f)
         if (s_wide > 0 && g_ram[0x1700] == 3) Ff2Wide_Capture(&s_map_now);
         else s_map_now.kind = 0;
         if (s_wide > 0) KeepPeople();
-        s_land.ok = s_wide > 0 && g_ram[0x1700] <= 1;
+        s_land.ok = g_ram[0x1700] <= 1;
         if (s_land.ok) { memcpy(s_land.tiles, g_ram + 0x15C71, sizeof s_land.tiles); memcpy(s_land.chars, g_ram + 0x14800, sizeof s_land.chars); }
         s_whale = g_ram[0x1704] == 6;
         if (g_ram[0x1700] != 3) memcpy(s_full_raw, g_ram + 0x10000 + (s_whale ? 0x4200 : 0x2000), sizeof s_full_raw);

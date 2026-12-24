@@ -6,6 +6,9 @@ IV in Japan), built with
 65816 code is recompiled to C and runs natively at the speed of the real console,
 with additions made for comfortable play on modern screens:
 
+- **Widescreen, 16:9.** You see more of the world map, towns, castles, caves and
+  battles: a third more to the sides, taken from the game's own maps. One switch
+  turns it off. See "Widescreen" below.
 - **240 pictures a second, put together on the graphics card.** Once per game
   frame the CPU builds the scene as layers (map, water, characters, text), and the
   graphics card places them at in-between positions for every picture. Every frame
@@ -88,8 +91,9 @@ row, Left/Right (or A) changes it, B or Start closes. Changes are saved at once.
 | Row | Choices (**default**) | |
 |---|---|---|
 | Screen | **Monitor** / TV 60 Hz / TV fill | next start |
+| Widescreen | **16:9** / Off | monitor, 120 or 240 pictures; next start |
 | Pictures/sec | 60 / 120 / **240** | monitor; next start |
-| Whole pixels | Off / **On** | monitor; next start |
+| Whole pixels | Off / **On** | monitor, not in 16:9; next start |
 | Camera | Instant / Gentle / **Soft** | |
 | Still soften | Off / Light / **Medium** / Strong | monitor |
 | Screen shake | **Calm** / Shown | in battle |
@@ -102,6 +106,32 @@ row, Left/Right (or A) changes it, B or Start closes. Changes are saved at once.
 
 On a 60 Hz monitor, set **Pictures/sec** to 60. In TV mode the monitor-only rows are
 greyed out.
+
+## Widescreen
+
+The SNES shows 256 x 224 pixels. With **Widescreen: 16:9** (the default) this port shows
+342 x 224, which fills a 16:9 monitor: 43 more pixels on each side.
+
+**It is not a stretched picture.** The extra land, walls and rooms are the real ones, read from
+the map the game keeps in memory:
+
+- **World map, airships and the Lunar Whale:** more land on both sides, up to the horizon. Ships
+  and hovercraft you left on the map stay visible to the edge.
+- **Towns, castles and caves:** the rest of the map, and the people walking in it. In some houses
+  you can see a piece of the next room.
+- **Doors and stairs:** the closing curtain covers the whole wide picture.
+- **Battles:** the scenery goes on to both sides, enemies slide in from the real edge, and when you
+  run, the party runs all the way off the screen. The boxes with names and hit points are stretched
+  to the full width.
+- **Menus and shops** are stretched to the full width. Text boxes in towns keep their size.
+
+The game itself does not know about it: enemies, distances and rules are unchanged. The middle of
+the picture is still checked pixel for pixel against the game's own.
+
+**Black sides remain** on the title screen, in the opening, and on the trip through space.
+
+It needs *Monitor* and 120 or 240 pictures a second. On a TV (plasma / CRT) and with **Widescreen:
+Off** the picture keeps the SNES's shape.
 
 ## The world map
 
@@ -210,7 +240,7 @@ each. Pick it in the Comfort menu (*Screen*), then **restart the game**.
 | In-between pictures | yes, up to three per game frame | no, the game's own 60 |
 | Still softening | yes | not needed |
 | Who keeps the time | the game (use FreeSync / G-Sync) | the TV itself (VSync) |
-| Pixels | every game pixel the same size | every game pixel the same size |
+| Pixels | 16:9 fills the screen; with Widescreen off, every game pixel the same size | every game pixel the same size |
 
 **Why 240 on a monitor.** The smear is as long as the time each picture is held. At 60
 pictures a second that is 17 milliseconds; at 240 it is 4. The same scrolling leaves a
