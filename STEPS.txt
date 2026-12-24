@@ -23,3 +23,15 @@ git --no-optional-locks push
 # BACK to the old engine, only if something is wrong (then build again as above)
 cd ~/Projects/FinalFantasyIISNESRecomp
 git --no-optional-locks submodule update snesrecomp
+
+# WIDE STEP 2 (Dec 24): record and prove. Nothing looks different; a recorder runs along (up to ~3 GB in FF2_widescreen/rec1, outside git).
+cd ~/Projects/FinalFantasyIISNESRecomp
+cmake --build build-port > build-port/build.log 2>&1; grep -n "FAILED\|error" build-port/build.log | head; ls -la build-port/FinalFantasyIISNESRecomp
+# play 15-20 minutes: towns, caves, doors, stairs, a chest, battles in different places, spells, a flight
+cd ~/Projects/FinalFantasyIISNESRecomp/build-port
+env FF2_WIDE_CHECK=1 FF2_PPUDUMP=$HOME/Projects/FF2_widescreen/rec1 FF2_PPUDUMP_MAX=4000 FF2_MOTION=$HOME/Projects/FF2_widescreen/rec1/motion.bin ./FinalFantasyIISNESRecomp "../Final Fantasy II (U) (V1.1).smc" > run-wide1.log 2>&1
+# COMMIT for step 2 (run-wide1.log is good)
+cd ~/Projects/FinalFantasyIISNESRecomp
+git --no-optional-locks add CMakeLists.txt src/ff2_wide.c src/ff2_wide.h src/ff2_ppudump.c src/ff2_ppudump.h src/game_rtl.c notes.txt STEPS.txt
+git --no-optional-locks commit -m "Widescreen step 2: the town map in memory is recorded and proven (nothing changes on the screen)"
+git --no-optional-locks push

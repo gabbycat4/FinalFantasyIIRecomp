@@ -53,6 +53,7 @@ add_executable(FinalFantasyIISNESRecomp
     src/ff2_dash.c
     src/ff2_flashlog.c
     src/ff2_latelog.c
+    src/ff2_wide.c
 )
 
 # ROM identity. rom_identity.txt is the one place the digests live: the build

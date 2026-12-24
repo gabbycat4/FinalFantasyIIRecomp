@@ -35,6 +35,7 @@
 #include "game_rtl.h"
 
 #include "beam_frame_driver.h"
+#include "ff2_wide.h"      /* widescreen: FF2_WIDE_CHECK */
 #include "ff2_ppudump.h"   /* field capture + FF2_PPUDUMP dumps */
 #include "ff2_flashlog.h"
 #include "ff2_layers.h"    /* Phase 4: the field as GPU layers */
@@ -50,6 +51,7 @@ void GameDrawPpuFrame(void)
      * (above 60 pictures/s) and FF2_PPUDUMP dumps. */
     Ff2Layers_WaitIdle();    /* the layer builder may still read the previous capture */
     const Ff2Field *field = Ff2PpuDump_DrawFrame(Ff2Layers_Wanted());
+    Ff2Wide_Check(field);        /* FF2_WIDE_CHECK=1: measurement only */
     Ff2FlashLog_Field(field);    /* FF2_FLASH_LOG=<file>: measurement only */
     Ff2Layers_AfterField(field);
 }

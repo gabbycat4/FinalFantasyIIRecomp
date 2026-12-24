@@ -19,6 +19,7 @@
  *   u8 flags (bit0 CGRAM, bit1 OAM, bit2 VRAM changed between visible lines)
  *   u16 vram[32768]                                  as on the last visible line
  *   u32 pitch, u32 rows(240), u32 renderFlags, rows x pitch picture bytes (B,G,R,X)
+ *   "WRAM" u32 size, the game's whole memory $7E:0000-$7F:FFFF at that moment (since Dec 24, for the widescreen)
  * Nothing here changes guest state.
  */
 #include "ff2_ppudump.h"
@@ -128,11 +129,23 @@ static void Write(const Ff2Field *c)
     put32(pr, c->pitch); put32(pr + 4, rows); put32(pr + 8, c->render_flags);
     fwrite(pr, 1, 12, f);
     if (c->pic) fwrite(c->pic, 1, (size_t)c->pitch * rows, f);
+    uint8_t wh[8] = {'W', 'R', 'A', 'M'};
+    put32(wh + 4, 0x20000);
+    fwrite(wh, 1, sizeof wh, f);
+    fwrite(g_ram, 1, 0x20000, f);
     fclose(f);
     if (++s_written >= s_max) {
         fprintf(stderr, "[ff2_ppudump] %d fields saved; stopping\n", s_written);
         s_dump_on = 0;
     }
+}
+
+/* Save this field too, if a dump folder is open and it is not saved yet. */
+void Ff2PpuDump_Save(const Ff2Field *f)
+{
+    if (!s_dump_on || f->frame == s_last_dump_frame) return;
+    s_last_dump_frame = f->frame;
+    Write(f);
 }
 
 const Ff2Field *Ff2PpuDump_DrawFrame(int want_capture)

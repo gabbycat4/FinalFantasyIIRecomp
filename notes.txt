@@ -610,3 +610,21 @@ WIDE STEP 1 RESULT (run-wide0.log, 27250 fields = 7.7 min, 4 battles at 3x, airs
        (max 9.807), 4 late of 108532 pictures, longest gap 6.7 ms, 3 audio gaps (all in battles), jobs over 16.7 ms: 2, over 25 ms: 0. Nothing changed for the eye. READY TO COMMIT.
        "calm map flashes: 46 not shown": 0 in run-dash4, 16 per Exit spell in run-calm2. If no Exit / flash scene was played, look for false alarms (Step 5i) with FF2_FLASH_LOG in the step 2 recording.
        The user's new in-game save (world map) is in save slot 3; slots 1 and 2 unchanged (compared with saves-before-wide).
+       Step 1 committed and pushed (1d422b6). The flash filter is left alone (user: interested in the widescreen only; she will say if a flash is an issue).
+WIDE STEP 2 RECORD AND PROVE (Dec 24; written, not built / played yet). Nothing on the screen changes; all of it is off without the switches.
+       New src/ff2_wide.c/.h: FF2_WIDE_CHECK=1 rebuilds BG1 of every town / cave field from the game's map ($7F:5C71 + tables $7F:4800, position $065A / $065C) and compares it with video memory, tile word by tile word:
+       right now / right with the last proven map (doors, as in Mystic Quest) / WRONG / another screen. Called from game_rtl.c on the main thread, 0.006 ms a field; ff2_layers.c is not touched.
+       ff2_ppudump.c: dumps carry the whole WRAM at the end ("WRAM", 128 KB; old readers do not mind); fields that are WRONG are saved too.
+       Offline (real code, sanitizers, 7 save states = 3 different maps): all exact; a damaged tile is found as WRONG, a "next map in memory" as "last proven". Test program: FF2_widescreen/harness/check_states.c.
+       FOUND: the position has 11 bits; left of the map's edge the game stores 2048 - n (moon map: 2016 = -32). Outside the 32 x 32 map ALL of the 256 x 64 memory holds one border tile (3 of 3 maps).
+       Recording goes to ~/Projects/FF2_widescreen/rec1 (outside git). Backups FF2_widescreen/before-step2/.
+WIDE STEP 2 RESULT (run-wide1.log, rec1: 1394 dumps with WRAM + motion.bin, 70746 fields = 19.7 min, 22 town / cave maps, 4 battles, 26230 airship fields, recorder on): picture self-check WRONG 0 of 64803, 0 audio gaps.
+       TOWNS / CAVES: 15434 fields rebuilt exactly from the map in memory, 5 with the last proven map, 592 "WRONG" in 14 stretches: always 4 tile words (one 16x16 tile) at columns 14-15, rows 12-17 = the OPEN DOOR
+       the hero walks through (looked at: f002854, f003984, f045266). The game draws it into video memory only, always beside the hero, never at the sides. 384 "another screen" = before the save was loaded.
+       RULES: sides from the map in memory, middle from video memory; a difference of one 2 x 2 tile group beside the hero is a door, not a wrong map. If memory already holds the next map (mosaic $F3, 17-18 fields): last proven map.
+       $065A / $065C is 0 px (standing) or 1-2 px (moving) from the drawn scroll, never more: position from the PPU, as planned.
+       WORLD MAP on foot: video memory = the map in memory for 11 tiles to each side in 350 of 366 dumps; the other 16 are entering / leaving a town (memory changes first, the screen still shows the old map): use video memory, never WRAM.
+       AIRSHIP: only the columns 30-31 tiles (480-496 px) left of the ship are old: outside 342 px except at the very top line of the picture.
+       BATTLES: 2 backgrounds in 91 dumps: rocks (underworld / kind 1, rows repeat every 6, 2 or 1 tiles) and grassland with lake (kind 0, sky / mountains every 6 tiles, the paths in the grass do NOT repeat). Parked sprites again
+       only OAM slots 6-9 at x -20 (91 of 91). TOWNS: no sprite outside the old picture in 331 dumps. World map: 7 dumps with sprites at slots 85-94 just outside (not looked at yet; probably map objects).
+       Still missing: more battle backgrounds (caves, castles, moon): they can be read out of the ROM instead. Survey program: FF2_widescreen/harness/rec_survey.py. READY TO COMMIT.

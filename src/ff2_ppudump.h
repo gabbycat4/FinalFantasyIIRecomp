@@ -25,3 +25,4 @@ typedef struct Ff2Field {
  * want_capture is set or a dump is due (FF2_PPUDUMP=<folder>); returns the capture
  * (valid until the next call) or NULL. */
 const Ff2Field *Ff2PpuDump_DrawFrame(int want_capture);
+void Ff2PpuDump_Save(const Ff2Field *f);     /* an extra dump of the field just drawn (FF2_PPUDUMP on) */
